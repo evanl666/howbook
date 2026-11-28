@@ -224,7 +224,7 @@ export function createApp(): hono.Hono {
     const input = await body(c, NoteBody);
     const book = needBook(c.req.param("id"));
     const block = findBlock(book, input.anchor);
-    const due = input.kind === "card" ? review.schedule(0, "good") : undefined;
+    const due = input.kind === "card" ? { due: new Date().toISOString() } : undefined;
     const note: schema.Note = {
       id: blocks.newId("n"),
       anchor: input.anchor,
@@ -235,7 +235,9 @@ export function createApp(): hono.Hono {
       reviewDue: due?.due,
       reviewInterval: due ? 0 : undefined,
     };
-    return c.json({ note, book: store.update(book.id, (b) => void b.notes.push(note)) });
+    const saved = store.update(book.id, (b) => void b.notes.push(note));
+    if (note.kind === "card") void generate.writeCard(book.id, note.id);
+    return c.json({ note, book: saved });
   });
   app.patch("/api/books/:id/notes/:nid", async (c) => {
     const patch = await body(c, NotePatch);
@@ -284,18 +286,24 @@ export function createApp(): hono.Hono {
 
   app.get("/api/review", (c) => {
     const nowIso = new Date().toISOString();
+    const all = c.req.query("all") === "1";
+    let upcoming = 0;
     const cards: { bookId: string; bookTitle: string; note: schema.Note; chapterTitle: string; context: string }[] = [];
     for (const s of store.list()) {
       const book = store.get(s.id);
       if (!book) continue;
       for (const n of book.notes) {
-        if (n.kind !== "card" || !n.reviewDue || n.reviewDue > nowIso) continue;
+        if (n.kind !== "card" || !n.reviewDue) continue;
+        if (n.reviewDue > nowIso) {
+          upcoming++;
+          if (!all) continue;
+        }
         const chapter = book.chapters.find((ch) => ch.id === n.anchor.chapterId);
         const block = findBlock(book, n.anchor);
-        cards.push({ bookId: book.id, bookTitle: book.title, note: n, chapterTitle: chapter?.title ?? "", context: block ? generate.blockText(block, n.anchor.stepId).slice(0, 1200) : "" });
+        cards.push({ bookId: book.id, bookTitle: book.title, note: n, chapterTitle: chapter?.title ?? "", context: block ? review.cardContext(generate.blockText(block, n.anchor.stepId), n.anchor.quote) : "" });
       }
     }
-    return c.json({ cards });
+    return c.json({ cards, upcoming });
   });
 
   // Flows

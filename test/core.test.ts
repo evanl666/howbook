@@ -55,6 +55,7 @@ describe("mermaid", () => {
   it("handles a single message", () => {
     const s = mermaid.parseMermaid("sequenceDiagram\nA->>B: hi");
     expect(s.steps).toHaveLength(1);
+    expect(s.title).toBe("A → B");
   });
 });
 
@@ -160,5 +161,26 @@ describe("review", () => {
     expect(review.schedule(3, "easy", t0).interval).toBe(12);
     expect(review.schedule(100, "easy", t0).interval).toBe(review.MAX_INTERVAL_DAYS);
     expect(review.schedule(30, "again", t0)).toEqual({ interval: 0, due: "2026-01-01T00:10:00.000Z" });
+  });
+  it("finds the paragraph a card's quote came from, without citations", () => {
+    const md = "## Heading\n\nFirst idea [s1].\n\nThe model **scores** every next token [s2][s3]. Then it picks one.";
+    expect(review.cardContext(md, "The model scores every next token")).toBe("The model **scores** every next token. Then it picks one.");
+    expect(review.cardContext(md, "not in the text")).toBe("First idea.");
+    expect(review.cardContext("Only one paragraph.")).toBe("Only one paragraph.");
+    expect(review.cardContext("")).toBe("");
+    expect(review.cardContext("x".repeat(review.CONTEXT_CHARS + 50)).endsWith("…")).toBe(true);
+  });
+});
+
+describe("language detection", () => {
+  it("reads the script of the reader's words", async () => {
+    const prompts = await import("../src/server/pipeline/prompts");
+    expect(prompts.detectLanguage("How the TLS 1.3 handshake works")).toBe("English");
+    expect(prompts.detectLanguage("OAuth PKCE 是怎么工作的")).toBe("Simplified Chinese");
+    expect(prompts.detectLanguage("")).toBeUndefined();
+    expect(prompts.detectLanguage("x")).toBeUndefined();
+    expect(prompts.resolveLanguage("auto", "How DNS works")).toBe("English");
+    expect(prompts.resolveLanguage("Deutsch", "How DNS works")).toBe("Deutsch");
+    expect(prompts.resolveLanguage(undefined, "")).toBe("auto");
   });
 });

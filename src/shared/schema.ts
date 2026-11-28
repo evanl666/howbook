@@ -188,6 +188,9 @@ export const Note = z.object({
   /** Spaced-review schedule for cards. */
   reviewDue: z.string().optional(),
   reviewInterval: z.number().optional(),
+  /** A recall question and its short answer the model wrote for a card. */
+  front: z.string().optional(),
+  back: z.string().optional(),
 });
 export type Note = z.infer<typeof Note>;
 

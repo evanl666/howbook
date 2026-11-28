@@ -13,10 +13,11 @@ const GRADES: { grade: Grade; label: string; hint: string; key: string }[] = [
   { grade: "easy", label: "Easy", hint: "much later", key: "3" },
 ];
 
-/** Cards made from notes, due today: recall, reveal, grade. */
+/** Cards made from notes, due now (or all of them, to practice ahead): recall, reveal, grade. */
 export function ReviewPage() {
   const toast = toastLib.useToast();
-  const { data, error } = api.useFetch<{ cards: api.ReviewCard[] }>("/api/review");
+  const [ahead, setAhead] = React.useState(false);
+  const { data, error } = api.useFetch<{ cards: api.ReviewCard[]; upcoming: number }>(ahead ? "/api/review?all=1" : "/api/review");
   const [index, setIndex] = React.useState(0);
   const [shown, setShown] = React.useState(false);
   const [done, setDone] = React.useState(0);
@@ -61,20 +62,36 @@ export function ReviewPage() {
       <div className="review">
         <div className="review-empty">
           <Icon name="check" size={28} />
-          <h1>{done ? `Done. ${done} card${done === 1 ? "" : "s"} reviewed.` : "Nothing to review today."}</h1>
+          <h1>{done ? `Done. ${done} card${done === 1 ? "" : "s"} reviewed.` : "Nothing to review now."}</h1>
           <p className="muted">
             {done
               ? "Each one comes back just before you would forget it."
-              : "Select something in a book and press Card. It comes back here a day later, then less and less often."}
+              : data.upcoming
+                ? `${data.upcoming} card${data.upcoming === 1 ? " comes" : "s come"} back later, just before you would forget.`
+                : "Select something in a book and press Card. It shows up here, then comes back less and less often."}
           </p>
-          <button className="secondary" onClick={() => router.navigate("/")}>
-            Back to the library
-          </button>
+          <div className="row" style={{ justifyContent: "center", gap: 8 }}>
+            {!ahead && !done && data.upcoming > 0 && (
+              <button
+                className="primary"
+                onClick={() => {
+                  setIndex(0);
+                  setAhead(true);
+                }}
+              >
+                Practice anyway
+              </button>
+            )}
+            <button className="secondary" onClick={() => router.navigate("/")}>
+              Back to the library
+            </button>
+          </div>
         </div>
       </div>
     );
 
-  const prompt = card.note.text.trim() || card.note.anchor.quote || card.chapterTitle;
+  const prompt = card.note.front || card.note.text.trim() || card.note.anchor.quote || card.chapterTitle;
+  const asked = Boolean(card.note.front || card.note.text.trim());
   return (
     <div className="review">
       <div className="row small muted">
@@ -92,11 +109,12 @@ export function ReviewPage() {
       <div className="flash-card card">
         <div className="small muted">{card.chapterTitle}</div>
         <div className="front">{prompt}</div>
-        {card.note.text.trim() && card.note.anchor.quote && !shown && <div className="small muted">Try to recall it before you look.</div>}
+        {asked && !shown && <div className="small muted">Say the answer in your own words before you look.</div>}
         {shown ? (
           <div className="context">
-            {card.note.anchor.quote && card.note.text.trim() && <blockquote>{card.note.anchor.quote}</blockquote>}
-            {card.context && <Markdown md={card.context} />}
+            {card.note.back && <div className="back">{card.note.back}</div>}
+            {asked && card.note.anchor.quote && <blockquote>{card.note.anchor.quote}</blockquote>}
+            {card.context && card.context !== card.note.anchor.quote && <Markdown md={card.context} />}
             <a {...router.linkProps(`/book/${card.bookId}`)} className="small">
               Open in the book
             </a>

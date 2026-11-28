@@ -59,10 +59,23 @@ interface Frame {
  * Parses a Mermaid sequence diagram or flowchart into a scene.
  *
  * @param source - Mermaid text. A leading ```mermaid fence is accepted.
- * @param title - Scene title when the diagram has none.
+ * @param title - Scene title when the diagram has none; by default its actors in order ("User → Browser → API").
  * @throws MermaidError when the text is empty, is another diagram type, or has no messages.
  */
-export function parseMermaid(source: string, title = "Diagram"): schema.Scene {
+export function parseMermaid(source: string, title?: string): schema.Scene {
+  const scene = parseAny(source, title ?? "");
+  return scene.title ? scene : { ...scene, title: actorTitle(scene) };
+}
+
+/** Most actors named in a derived title before it gets too long to read. */
+const TITLE_ACTORS = 4;
+
+function actorTitle(scene: schema.Scene): string {
+  const names = scene.actors.map((a) => a.label);
+  return names.slice(0, TITLE_ACTORS).join(" → ") + (names.length > TITLE_ACTORS ? " → …" : "");
+}
+
+function parseAny(source: string, title: string): schema.Scene {
   const lines = source
     .replace(/^```(?:mermaid)?\s*$/gim, "")
     .split("\n")

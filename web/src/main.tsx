@@ -101,8 +101,8 @@ function App() {
 
   return (
     <toastLib.ToastContext.Provider value={show}>
-      <div className="app">
-        <Sidebar path={path} />
+      <div className={m?.[1] === "book" ? "app reading" : "app"}>
+        {m?.[1] !== "book" && <Sidebar path={path} />}
         <main className="main" id="main">
           {page}
         </main>

@@ -21,6 +21,10 @@ const VERDICT_MS = 650;
 /** Tallest the stage gets before it scrolls, so long sequences fit a screen. */
 const MAX_STAGE_PX = 560;
 const MAX_STAGE_PX_COMPACT = 360;
+/** Smallest stage before it scrolls, so a short window still shows a few rows. */
+const MIN_STAGE_PX = 240;
+/** Page height used around the stage (header, title, lead, actor row, narration, controls), so the narration stays on screen. */
+const STAGE_VIEWPORT_RESERVE_PX = 520;
 
 type Phase = "idle" | "travel" | "dwell" | "await";
 
@@ -358,7 +362,7 @@ export function ScenePlayer(props: ScenePlayerProps) {
   if (geo.layout === "sequence") {
     const rowBand = step && geo.steps[cur] && phase !== "await" ? geo.steps[cur]!.at(0).y : null;
     stage = (
-      <div className="stage-scroll" ref={scrollRef} style={{ maxHeight: props.compact ? MAX_STAGE_PX_COMPACT : MAX_STAGE_PX }}>
+      <div className="stage-scroll" ref={scrollRef} style={{ maxHeight: props.compact ? MAX_STAGE_PX_COMPACT : `min(${MAX_STAGE_PX}px, max(${MIN_STAGE_PX}px, calc(100vh - ${STAGE_VIEWPORT_RESERVE_PX}px)))` }}>
         <svg className="scene head" viewBox={`0 0 ${geo.width} ${HEADER_H}`} role="img" aria-label={scene.title}>
           {scene.actors.map(drawActor)}
         </svg>
@@ -430,6 +434,74 @@ export function ScenePlayer(props: ScenePlayerProps) {
         </div>
       )}
       <div className={`stage ${geo.layout}`}>{stage}</div>
+      <div className="controls">
+        <button className="icon" onClick={prev} disabled={cur < 0} aria-label="Previous step" title="Previous (←)">
+          <Icon name="prev" />
+        </button>
+        <button className="play" onClick={togglePlay} aria-label={playing ? "Pause" : "Play"} title={playing ? "Pause (Space)" : "Play (Space)"}>
+          <Icon name={playing ? "pause" : done ? "refresh" : "play"} />
+        </button>
+        <button className="icon" onClick={next} disabled={awaiting || (cur >= steps.length - 1 && phase !== "travel")} aria-label="Next step" title="Next (→)">
+          <Icon name="next" />
+        </button>
+        <div className="dots">
+          {steps.map((s, i) => (
+            <button
+              key={s.id + i}
+              className={`${i < cur ? "past" : i === cur ? "now" : ""}${s.kind === "error" ? " err" : ""}`}
+              onClick={() => jump(i)}
+              aria-label={`Step ${i + 1}: ${s.label}`}
+              title={`${i + 1}. ${s.label}`}
+            />
+          ))}
+        </div>
+        <button className="text speed" onClick={() => setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]!)} title="Speed">
+          {speed}×
+        </button>
+        <button
+          className={`text${predict ? " on-text" : ""}`}
+          onClick={() => {
+            setPredict((x) => !x);
+            setVerdict(null);
+            if (phase === "await") setPhase("idle");
+          }}
+          aria-pressed={predict}
+          title="Predict: guess where each message goes before it does (P)"
+          style={predict ? { color: "var(--accent)", background: "var(--accent-soft)" } : undefined}
+        >
+          <Icon name="target" />
+          Predict
+        </button>
+        <div className="menu-wrap">
+          <button className="text" onClick={() => setMenu((x) => !x)} aria-expanded={menu} disabled={!!busy}>
+            {busy ? <span className="spinner" style={{ width: 14, height: 14 }} /> : <Icon name="share" />}
+            {busy || "Share"}
+          </button>
+          {menu && (
+            <>
+              <div style={{ position: "fixed", inset: 0, zIndex: 29 }} onClick={() => setMenu(false)} />
+              <div className="menu up">
+                <button onClick={saveGif}>
+                  <Icon name="gif" />
+                  Download GIF<span className="hint">{steps.length} steps</span>
+                </button>
+                {props.share?.map((a) => (
+                  <button
+                    key={a.label}
+                    onClick={() => {
+                      setMenu(false);
+                      void a.run();
+                    }}
+                  >
+                    <Icon name={a.icon} />
+                    {a.label}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
       <div className="narration" aria-live="polite">
         {cur === -1 && !awaiting ? (
           <>
@@ -505,9 +577,11 @@ export function ScenePlayer(props: ScenePlayerProps) {
               <span className="muted">: </span>
               {step.label}
             </div>
-            <div className="text" key={step.id}>
-              <Markdown md={step.narration} />
-            </div>
+            {step.narration.trim() !== step.label.trim() && (
+              <div className="text" key={step.id}>
+                <Markdown md={step.narration} />
+              </div>
+            )}
             {step.payload && <div className="payload">{step.payload}</div>}
             {(step.refs?.length ?? 0) > 0 && (
               <div className="refs">
@@ -551,74 +625,6 @@ export function ScenePlayer(props: ScenePlayerProps) {
             )}
           </>
         ) : null}
-      </div>
-      <div className="controls">
-        <button className="icon" onClick={prev} disabled={cur < 0} aria-label="Previous step" title="Previous (←)">
-          <Icon name="prev" />
-        </button>
-        <button className="play" onClick={togglePlay} aria-label={playing ? "Pause" : "Play"} title={playing ? "Pause (Space)" : "Play (Space)"}>
-          <Icon name={playing ? "pause" : done ? "refresh" : "play"} />
-        </button>
-        <button className="icon" onClick={next} disabled={awaiting || (cur >= steps.length - 1 && phase !== "travel")} aria-label="Next step" title="Next (→)">
-          <Icon name="next" />
-        </button>
-        <div className="dots">
-          {steps.map((s, i) => (
-            <button
-              key={s.id + i}
-              className={`${i < cur ? "past" : i === cur ? "now" : ""}${s.kind === "error" ? " err" : ""}`}
-              onClick={() => jump(i)}
-              aria-label={`Step ${i + 1}: ${s.label}`}
-              title={`${i + 1}. ${s.label}`}
-            />
-          ))}
-        </div>
-        <button className="text speed" onClick={() => setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]!)} title="Speed">
-          {speed}×
-        </button>
-        <button
-          className={`text${predict ? " on-text" : ""}`}
-          onClick={() => {
-            setPredict((x) => !x);
-            setVerdict(null);
-            if (phase === "await") setPhase("idle");
-          }}
-          aria-pressed={predict}
-          title="Predict: guess where each message goes before it does (P)"
-          style={predict ? { color: "var(--accent)", background: "var(--accent-soft)" } : undefined}
-        >
-          <Icon name="target" />
-          Predict
-        </button>
-        <div className="menu-wrap">
-          <button className="text" onClick={() => setMenu((x) => !x)} aria-expanded={menu} disabled={!!busy}>
-            {busy ? <span className="spinner" style={{ width: 14, height: 14 }} /> : <Icon name="share" />}
-            {busy || "Share"}
-          </button>
-          {menu && (
-            <>
-              <div style={{ position: "fixed", inset: 0, zIndex: 29 }} onClick={() => setMenu(false)} />
-              <div className="menu up">
-                <button onClick={saveGif}>
-                  <Icon name="gif" />
-                  Download GIF<span className="hint">{steps.length} steps</span>
-                </button>
-                {props.share?.map((a) => (
-                  <button
-                    key={a.label}
-                    onClick={() => {
-                      setMenu(false);
-                      void a.run();
-                    }}
-                  >
-                    <Icon name={a.icon} />
-                    {a.label}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
       </div>
     </div>
   );

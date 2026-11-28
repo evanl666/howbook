@@ -171,7 +171,7 @@ export async function createBook(input: NewBook): Promise<schema.Book> {
     prompt: promptText,
     level: input.level,
     knows: input.knows?.trim() ?? "",
-    language: input.language || "auto",
+    language: prompts.resolveLanguage(input.language, `${promptText} ${input.knows ?? ""}`),
     length: input.length ?? "standard",
     web: input.mode === "repo" ? false : (input.web ?? true) && provider.webSearch,
     material,
@@ -488,6 +488,55 @@ export async function ask(bookId: string, input: AskInput): Promise<{ book: sche
   return { book: saved, threadId };
 }
 
+/** Longest card question and answer kept from the model, in characters. */
+const CARD_FRONT_CHARS = 200;
+const CARD_BACK_CHARS = 600;
+
+/**
+ * Writes a recall question and answer for a card note in the background, so a
+ * card tests understanding instead of showing the same text on both sides.
+ * The card works without it; failures only leave it as the plain quote.
+ */
+export async function writeCard(bookId: string, noteId: string): Promise<void> {
+  const book = store.get(bookId);
+  const note = book?.notes.find((n) => n.id === noteId);
+  if (!book || !note || note.kind !== "card") return;
+  const chapter = book.chapters.find((c) => c.id === note.anchor.chapterId);
+  const block = chapter?.blocks.find((b) => b.id === note.anchor.blockId);
+  if (!chapter || !block) return;
+  try {
+    const provider = await providers.pick(book.provider);
+    const { value, costUsd } = await callJson<{ front: string; back: string }>({
+      provider,
+      prompt: prompts.cardPrompt({
+        bookTitle: book.title,
+        chapterTitle: chapter.title,
+        context: blockText(block, note.anchor.stepId),
+        quote: note.anchor.quote,
+        ownQuestion: note.text.trim(),
+        level: book.level,
+        language: book.language,
+      }),
+      check: (raw) => {
+        const r = raw as { front?: unknown; back?: unknown };
+        const front = typeof r?.front === "string" ? r.front.trim() : "";
+        const back = typeof r?.back === "string" ? r.back.trim() : "";
+        return front && back ? { value: { front, back }, fatal: [] } : { fatal: ['Return {"front":"...","back":"..."} with both filled.'] };
+      },
+    });
+    store.update(bookId, (b) => {
+      const n = b.notes.find((x) => x.id === noteId);
+      if (n) {
+        n.front = value.front.slice(0, CARD_FRONT_CHARS);
+        n.back = value.back.slice(0, CARD_BACK_CHARS);
+      }
+      b.costUsd += costUsd;
+    });
+  } catch {
+    // The plain card still works.
+  }
+}
+
 function defaultQuestion(action: schema.AskAction): string {
   const text: Record<schema.AskAction, string> = {
     custom: "",
@@ -533,7 +582,7 @@ async function answer(
         sources: sourcesText(book.sources),
         level: book.level,
         knows: book.knows,
-        language: book.language,
+        language: prompts.detectLanguage(input.question) ?? book.language,
         repo: book.mode === "repo",
       }),
       tools: { web: book.web && input.action === "deeper", repoRoot: book.repo?.root },

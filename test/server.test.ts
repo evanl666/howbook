@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as vitest from "vitest";
 
-const { describe, it, expect, beforeAll } = vitest;
+const { describe, it, expect, beforeAll, vi } = vitest;
 
 let app: import("hono").Hono;
 const H = { host: "localhost:4477", "content-type": "application/json" };
@@ -67,8 +67,12 @@ describe("API with the mock provider", () => {
 
     const note = await call("POST", `/api/books/${id}/notes`, { anchor: { chapterId: book.chapters[0].id, blockId: scene.id }, kind: "card", text: "argon2 is slow on purpose" });
     expect(note.data.note.blockHash).toMatch(/^[0-9a-f]{12}$/);
+    await vi.waitFor(async () => expect((await call("GET", `/api/books/${id}`)).data.book.notes[0].front).toBe("Why is argon2 slow on purpose?"));
+    expect((await call("GET", "/api/review")).data).toMatchObject({ cards: [{ note: { id: note.data.note.id, back: "So each guess costs an attacker real time." } }], upcoming: 0 });
     const graded = await call("PATCH", `/api/books/${id}/notes/${note.data.note.id}`, { grade: "good" });
     expect(graded.data.book.notes[0].reviewInterval).toBe(1);
+    expect((await call("GET", "/api/review")).data).toMatchObject({ cards: [], upcoming: 1 });
+    expect((await call("GET", "/api/review?all=1")).data.cards).toHaveLength(1);
 
     const list = await call("GET", "/api/books");
     expect(list.data.books[0]).toMatchObject({ id, chapterCount: 2, sceneCount: 2, noteCount: 1 });

@@ -80,7 +80,10 @@ function scrollToBlock(anchor: schema.Anchor): void {
 
 /** Finds `quote` in the text under `root` and returns a DOM range over it. */
 function rangeFor(root: Element, quote: string): Range | null {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  // Citation pills are not part of the text a reader quotes.
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => (n.parentElement?.closest(".cite") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+  });
   const nodes: Text[] = [];
   let all = "";
   while (walker.nextNode()) {
@@ -202,18 +205,23 @@ export function BookPage({ id }: { id: string }) {
     setTimeout(() => {
       const s = window.getSelection();
       if (!s || s.isCollapsed || !s.rangeCount) return setSel(null);
-      const text = s.toString().trim();
+      const range = s.getRangeAt(0).cloneRange();
+      const elementOf = (n: Node) => (n.nodeType === 1 ? (n as Element) : n.parentElement);
+      // A triple-click runs into the next block; keep the selection to the block it started in.
+      const el = elementOf(range.commonAncestorContainer)?.closest("[data-block-id]") ?? elementOf(range.startContainer)?.closest("[data-block-id] .block-body");
+      if (el && !el.contains(range.endContainer)) range.setEnd(el, el.childNodes.length);
+      const frag = range.cloneContents();
+      frag.querySelectorAll(".cite").forEach((c) => c.remove());
+      const text = (frag.textContent ?? "").replace(/\s+/g, " ").trim();
       if (!text) return setSel(null);
-      const range = s.getRangeAt(0);
-      const node = range.commonAncestorContainer;
-      const el = (node.nodeType === 1 ? (node as Element) : node.parentElement)?.closest("[data-block-id]");
+      const block = el?.closest("[data-block-id]") as HTMLElement | null;
       const chapter = el?.closest("[data-chapter-id]") as HTMLElement | null;
       if (!el || !chapter || !readerRef.current?.contains(el)) return setSel(null);
       const rect = range.getBoundingClientRect();
       setSel({
         x: rect.left + rect.width / 2,
         y: rect.top,
-        anchor: { chapterId: chapter.dataset.chapterId!, blockId: (el as HTMLElement).dataset.blockId, quote: text.slice(0, MAX_QUOTE_CHARS) },
+        anchor: { chapterId: chapter.dataset.chapterId!, blockId: block?.dataset.blockId, quote: text.slice(0, MAX_QUOTE_CHARS) },
       });
     });
   };
@@ -786,7 +794,7 @@ function NoteCard({ note, book, stale, set, focus, onFocused }: { note: schema.N
           rows={Math.min(8, Math.max(1, Math.ceil(text.length / 38)))}
           onChange={(e) => setText(e.target.value)}
           onBlur={() => text !== note.text && void save({ text })}
-          placeholder={note.kind === "card" ? "Question to ask yourself later…" : "Write a note…"}
+          placeholder={note.kind === "card" ? (note.front ?? "Question to ask yourself later…") : "Write a note…"}
         />
       ) : null}
       {stale && (

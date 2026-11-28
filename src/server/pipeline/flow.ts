@@ -97,7 +97,7 @@ export async function fromPrompt(input: NewFlow): Promise<schema.Flow> {
   const flow = store.flows.save(
     blank("ai", prompt, {
       level: input.level ?? "intermediate",
-      language: input.language || "auto",
+      language: prompts.resolveLanguage(input.language, prompt),
       provider: provider.id,
       progress: [{ at: now(), text: `Started with ${provider.label}` }],
     }),
@@ -139,7 +139,7 @@ export async function fromPrompt(input: NewFlow): Promise<schema.Flow> {
  * @throws MermaidError when the text is not a supported diagram.
  */
 export function fromMermaid(text: string): schema.Flow {
-  const scene = mermaid.parseMermaid(text, "Diagram");
+  const scene = mermaid.parseMermaid(text);
   const checked = checkScene(scene, new Set());
   if (!checked.scene) throw new mermaid.MermaidError(checked.fatal[0] ?? "The diagram could not be used.");
   return store.flows.save(blank("mermaid", text, { title: checked.scene.title, scene: checked.scene, status: "ready" }));

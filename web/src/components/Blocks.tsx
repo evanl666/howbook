@@ -5,6 +5,7 @@
  */
 import * as React from "react";
 import type * as schema from "../../../src/shared/schema";
+import * as look from "../../../src/shared/look";
 import { Icon } from "./Icon";
 import { highlight, Markdown } from "./Markdown";
 import { ScenePlayer, type ShareAction } from "./ScenePlayer";
@@ -24,6 +25,7 @@ export function BlockView({ block, compact, handlers }: { block: schema.Block; c
     case "markdown":
       return <Markdown md={block.md} />;
     case "scene":
+      if (compact) return <SceneCard block={block} handlers={handlers} />;
       return (
         <ScenePlayer
           scene={block.scene}
@@ -132,5 +134,61 @@ function Quiz({ block }: { block: Extract<schema.Block, { type: "quiz" }> }) {
         </div>
       )}
     </div>
+  );
+}
+
+/** Most actors shown as icons on a scene card before "+N". */
+const CARD_ACTORS = 5;
+
+/**
+ * A diagram in a narrow column (the margin): too small to read as a player, so
+ * it shows as a card that opens the full player over the page.
+ */
+function SceneCard({ block, handlers }: { block: Extract<schema.Block, { type: "scene" }>; handlers?: BlockHandlers }) {
+  const [open, setOpen] = React.useState(false);
+  const { scene } = block;
+  React.useEffect(() => {
+    if (!open) return;
+    const h = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [open]);
+  const more = scene.actors.length - CARD_ACTORS;
+  return (
+    <>
+      <button className="scene-card" onClick={() => setOpen(true)}>
+        <span className="sc-play">
+          <Icon name="play" size={14} />
+        </span>
+        <span className="sc-body">
+          <span className="sc-title">{scene.title}</span>
+          <span className="sc-meta">
+            {scene.actors.slice(0, CARD_ACTORS).map((a) => (
+              <Icon key={a.id} name={look.actorIcon(a.kind)} size={13} />
+            ))}
+            {more > 0 && <span>+{more}</span>}
+            <span>· {scene.steps.length} steps</span>
+          </span>
+        </span>
+      </button>
+      {open && (
+        <div className="modal-back" onClick={() => setOpen(false)}>
+          <div className="modal" role="dialog" aria-label={scene.title} onClick={(e) => e.stopPropagation()}>
+            <button className="icon modal-close" onClick={() => setOpen(false)} aria-label="Close">
+              <Icon name="x" />
+            </button>
+            <ScenePlayer
+              scene={scene}
+              autoPlay
+              globalKeys
+              onAskStep={handlers?.onAskStep ? (s) => (setOpen(false), handlers.onAskStep!(block, s)) : undefined}
+              onOpenCode={handlers?.onOpenCode}
+              onToast={handlers?.onToast}
+              share={handlers?.share}
+            />
+          </div>
+        </div>
+      )}
+    </>
   );
 }

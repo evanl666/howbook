@@ -28,3 +28,25 @@ export function schedule(interval: number | undefined, grade: Grade, now = new D
   const days = Math.min(MAX_INTERVAL_DAYS, Math.round(next));
   return { interval: days, due: new Date(now.getTime() + days * DAY_MS).toISOString() };
 }
+
+/** Most characters of surrounding text shown on the back of a card. */
+export const CONTEXT_CHARS = 700;
+/** Characters of the quote used to find its paragraph; long enough to be unique, short enough to survive small edits. */
+const QUOTE_PROBE_CHARS = 30;
+
+/**
+ * The paragraph a card's quote came from, without citation markers.
+ *
+ * @param text - The block's text (markdown); may be empty.
+ * @param quote - The selected text, if any.
+ * @returns The paragraph holding the quote, else the first paragraph; "" for empty text.
+ */
+export function cardContext(text: string, quote?: string): string {
+  const clean = text.replace(/\s?\[s\d+\]/g, "");
+  const paras = clean.split(/\n\s*\n/).map((p) => p.trim()).filter((p) => p && !/^#{1,6}\s/.test(p));
+  if (!paras.length) return "";
+  const flat = (s: string) => s.replace(/[*_`]/g, "").replace(/\s+/g, " ");
+  const probe = quote ? flat(quote).trim().slice(0, QUOTE_PROBE_CHARS) : "";
+  const hit = (probe && paras.find((p) => flat(p).includes(probe))) || paras[0]!;
+  return hit.length > CONTEXT_CHARS ? `${hit.slice(0, CONTEXT_CHARS).trimEnd()}…` : hit;
+}

@@ -166,7 +166,7 @@ export function Home() {
               Book
             </button>
           </div>
-          <span className="small muted">{mode === "flow" ? "One playable diagram, in about a minute." : "Chapters with diagrams, notes and questions, in a few minutes."}</span>
+          <span className="small muted">{mode === "flow" ? "One playable diagram, in a minute or two." : "Chapters with diagrams, notes and questions, in a few minutes."}</span>
           <span className="spacer" />
           <div className="switch small">
             {mode === "flow" ? (

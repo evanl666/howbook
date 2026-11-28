@@ -19,11 +19,35 @@ const LEVEL_TEXT: Record<schema.Level, string> = {
   expert: "an expert: be dense and precise, cover internals, trade-offs and edge cases",
 };
 
+/** Common English words; a Latin-script request with one of these is taken as English. */
+const ENGLISH_WORDS = /\b(the|how|what|why|does|do|is|are|and|of|to|in|work|works|when|happens)\b/i;
+
+/**
+ * Guesses the language of the reader's own words from its script, so "auto"
+ * never depends on the model's guess (which can drift to the user's system locale).
+ *
+ * @returns A language name for the prompt, or undefined when the text gives no clear signal (empty, code, other Latin languages).
+ */
+export function detectLanguage(text: string): string | undefined {
+  if (/[\u3040-\u30ff]/.test(text)) return "Japanese";
+  if (/[\uac00-\ud7af]/.test(text)) return "Korean";
+  if (/[\u4e00-\u9fff]/.test(text)) return /[們這說個為麼當時會來對從]/.test(text) ? "Traditional Chinese" : "Simplified Chinese";
+  if (/[\u0400-\u04ff]/.test(text)) return "Russian";
+  if (ENGLISH_WORDS.test(text)) return "English";
+  return undefined;
+}
+
+/** Turns "auto" into a concrete language from the reader's words, when they make it clear. */
+export function resolveLanguage(language: string | undefined, sample: string): string {
+  if (language && language !== "auto") return language;
+  return detectLanguage(sample) ?? "auto";
+}
+
 /** Builds the reader description used by every prompt. */
 export function readerLine(level: schema.Level, knows: string, language: string): string {
   const lang =
     language === "auto"
-      ? "Write in the same language as the reader's request (Chinese request → Simplified Chinese; keep technical terms like HTTP, TLS, API in English)."
+      ? "Write in the same language as the reader's request; keep technical terms like HTTP, TLS, API in English."
       : `Write in ${language}; keep standard technical terms in English where that is how practitioners say them.`;
   return `The reader is ${LEVEL_TEXT[level]}.${knows.trim() ? ` What they already know or want to focus on: ${knows.trim()}.` : ""} ${lang}`;
 }
@@ -213,6 +237,21 @@ ${BLOCK_RULES}
 ${SCENE_RULES}
 
 Return JSON: {"blocks":[ ... ],"followUps":["2 or 3 natural next questions this reader might ask, short"]}`;
+}
+
+/** Turns a passage the reader saved as a card into one recall question. */
+export function cardPrompt(args: { bookTitle: string; chapterTitle: string; context: string; quote?: string; ownQuestion: string; level: schema.Level; language: string }): string {
+  return `The reader of the book "${args.bookTitle}" (chapter "${args.chapterTitle}") saved a passage as a flashcard to remember it.
+${readerLine(args.level, "", args.language)}
+
+THE PASSAGE AROUND IT:
+${args.context}
+${args.quote ? `\nTHEY SELECTED: "${args.quote}"\n` : ""}${args.ownQuestion ? `\nTHEIR OWN QUESTION FOR THE CARD: "${args.ownQuestion}"\n` : ""}
+Write one flashcard that tests understanding of what they selected, not trivia or wording:
+- "front": one short question (under 20 words) that makes the reader recall the idea in their own words. Prefer "why" and "what happens when" over "what is". ${args.ownQuestion ? "Keep their question, only fix its wording if it is unclear." : ""}
+- "back": the answer in 1 to 3 short sentences of plain text, using only what the passage says. No citations, no markdown headings.
+
+Return JSON: {"front":"...","back":"..."}`;
 }
 
 /** Asks the model to fix its own output. */

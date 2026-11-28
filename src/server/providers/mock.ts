@@ -65,6 +65,9 @@ function reply(prompt: string): unknown {
       followUps: ["What is a salt?", "Why argon2 and not SHA-256?"],
     };
   }
+  if (prompt.includes("saved a passage as a flashcard")) {
+    return { front: "Why is argon2 slow on purpose?", back: "So each guess costs an attacker real time." };
+  }
   if (prompt.includes("Rewrite the teaching text WITHOUT changing the structure")) {
     const ids = [...prompt.matchAll(/"id":"([^"]+)","from"/g)].map((m) => m[1]);
     return { title: "Narrated", intro: "What to watch.", actors: [], steps: ids.map((id) => ({ id, narration: `Narrated ${id}.` })) };

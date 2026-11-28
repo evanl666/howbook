@@ -15,6 +15,9 @@ const ORIGIN_LABEL: Record<schema.FlowOrigin, string> = {
   json: "Imported",
 };
 
+/** Progress lines shown while working: enough to see it move, few enough to read. */
+const FEED_LINES = 6;
+
 /** Live "working for 0:42" counter, so a long wait never looks stuck. */
 export function useElapsed(since: string | undefined, running: boolean): string {
   const [now, setNow] = React.useState(Date.now());
@@ -30,12 +33,13 @@ export function useElapsed(since: string | undefined, running: boolean): string 
 
 export function ProgressFeed({ lines, since, running }: { lines: { text: string }[]; since?: string; running: boolean }) {
   const elapsed = useElapsed(since, running);
+  const shown = lines.map((l) => l.text).filter((t, i, all) => t !== all[i - 1]).slice(-FEED_LINES);
   return (
     <div className="working-box">
       <div className="spinner" />
       <div className="feed" aria-live="polite">
-        {lines.slice(-6).map((l, i) => (
-          <div key={lines.length - 6 + i}>{l.text}</div>
+        {shown.map((l, i) => (
+          <div key={i}>{l}</div>
         ))}
       </div>
       <div className="small">{elapsed}</div>
@@ -114,6 +118,7 @@ export function FlowPage({ id }: { id: string }) {
   const { doc: flow, error, set } = api.useLive<schema.Flow>("flow", id);
   const [instruction, setInstruction] = React.useState("");
   const [busy, setBusy] = React.useState(false);
+  const [leadOpen, setLeadOpen] = React.useState(false);
   const md = React.useMemo(() => ({ sources: flow?.sources ?? [], glossary: [] }), [flow?.sources]);
 
   const exportHtml = () => {
@@ -151,6 +156,9 @@ export function FlowPage({ id }: { id: string }) {
   if (!flow) return <div className="flow-page"><div className="working-box"><div className="spinner" /></div></div>;
 
   const working = flow.status === "working";
+  // The first paragraph sets the scene above the stage; the rest waits below it, so the diagram is on screen first.
+  const [lead, ...more] = flow.intro.trim().split(/\n\s*\n/);
+  const rest = more.join("\n\n");
   const lastLine = flow.progress[flow.progress.length - 1]?.text;
   return (
     <MdContext.Provider value={md}>
@@ -185,9 +193,12 @@ export function FlowPage({ id }: { id: string }) {
           {flow.provider && <span>· {flow.provider}</span>}
           {flow.costUsd > 0 && <span>· ${flow.costUsd.toFixed(2)}</span>}
         </div>
-        <h1>{flow.title}</h1>
-        {flow.intro && <Markdown md={flow.intro} className="flow-intro" />}
-        {flow.prompt && flow.origin === "ai" && flow.prompt !== flow.title && <div className="small muted">You asked: {flow.prompt}</div>}
+        <h1 title={flow.prompt && flow.prompt !== flow.title ? `You asked: ${flow.prompt}` : undefined}>{flow.title}</h1>
+        {lead && (
+          <div className={`lead-wrap${leadOpen ? " open" : ""}`} onClick={() => setLeadOpen(true)}>
+            <Markdown md={lead} className="flow-intro lead" />
+          </div>
+        )}
 
         {flow.status === "error" && (
           <div className="error-line" style={{ marginTop: 16 }}>
@@ -236,6 +247,11 @@ export function FlowPage({ id }: { id: string }) {
         ) : working ? (
           <ProgressFeed lines={flow.progress} since={flow.createdAt} running={working} />
         ) : null}
+        {rest && (
+          <div className="flow-about">
+            <Markdown md={rest} className="flow-intro" />
+          </div>
+        )}
         <SourceList sources={flow.sources} />
       </div>
     </MdContext.Provider>
