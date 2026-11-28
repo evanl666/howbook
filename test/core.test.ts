@@ -1,4 +1,5 @@
 import * as vitest from "vitest";
+import * as look from "../src/shared/look";
 import * as mermaid from "../src/shared/mermaid";
 import * as review from "../src/shared/review";
 import * as scene from "../src/shared/scene";
@@ -150,6 +151,16 @@ describe("blocks", () => {
     expect(bad.blocks).toEqual([]);
     expect(bad.fatal.join(" ")).toMatch(/unknown actor "zz"/);
     expect(bad.fatal.join(" ")).toMatch(/out of range/);
+  });
+});
+
+describe("chapterGoal", () => {
+  it("drops the reader lead-in and capitalizes", () => {
+    expect(look.chapterGoal("The reader can narrate the whole journey")).toBe("Narrate the whole journey");
+    expect(look.chapterGoal("you will be able to explain why")).toBe("Explain why");
+    expect(look.chapterGoal("Explain caching")).toBe("Explain caching");
+    expect(look.chapterGoal("x")).toBe("X");
+    expect(look.chapterGoal("  ")).toBe("");
   });
 });
 

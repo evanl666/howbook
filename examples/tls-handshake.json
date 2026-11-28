@@ -1,0 +1,620 @@
+{
+ "kind": "flow",
+ "order": 5,
+ "description": "How your browser and a server agree on secret keys in one round trip.",
+ "flow": {
+  "id": "flow-a79f64872b",
+  "schemaVersion": 1,
+  "origin": "ai",
+  "prompt": "How a TLS 1.3 handshake works, from ClientHello to the first encrypted byte",
+  "title": "The TLS 1.3 handshake, one message at a time",
+  "intro": "**TLS** (Transport Layer Security) is the protocol behind the padlock in your browser. A **handshake** is its opening conversation, where the two sides agree on secret keys and the client checks who it is talking to [s1][s2]. You will follow a published demo session with `example.ulfheim.net` that sends `ping` and gets `pong` [s3]. Notice that **encryption starts before the server has proved its identity**, and your data can leave after just one round trip (one there-and-back on the network) [s2][s4].",
+  "status": "ready",
+  "progress": [],
+  "scene": {
+   "id": "tls13-handshake",
+   "title": "From ClientHello to the first encrypted bytes",
+   "caption": "Watch when each key appears: first an unreadable channel, then proof of who is on the other end, then your data.",
+   "layout": "sequence",
+   "actors": [
+    {
+     "id": "client",
+     "label": "Client",
+     "kind": "browser",
+     "note": "Your side: wants to talk to example.ulfheim.net"
+    },
+    {
+     "id": "server",
+     "label": "Server",
+     "kind": "server",
+     "note": "example.ulfheim.net; holds a certificate and its private key"
+    },
+    {
+     "id": "trust",
+     "label": "Trust store",
+     "kind": "auth",
+     "note": "List of certificate authorities your device trusts"
+    }
+   ],
+   "steps": [
+    {
+     "id": "s1",
+     "from": "client",
+     "to": "client",
+     "label": "Make a throwaway key pair",
+     "payload": "X25519\nprivate: 2021…3e3f  (demo value; real ones are random)\npublic:  358072d6…cd166254",
+     "narration": "The client creates a **private key** it keeps and a matching **public key** it can show anyone. They are **ephemeral** (made for this connection only), so there is no long-lived key that could later unlock recorded traffic. X25519 is the math used here; current major browsers also offer a quantum-resistant hybrid by default, X25519MLKEM768.",
+     "kind": "internal",
+     "state": [
+      {
+       "actor": "client",
+       "text": "Holds ephemeral private key (never sent)"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s3"
+      },
+      {
+       "type": "source",
+       "sourceId": "s1"
+      },
+      {
+       "type": "source",
+       "sourceId": "s6"
+      }
+     ]
+    },
+    {
+     "id": "s2",
+     "from": "client",
+     "to": "server",
+     "label": "ClientHello",
+     "payload": "16 03 01 00 f8   (record: handshake, 248 bytes)\nClientHello {\n  random: 000102…1f\n  cipher_suites: [0x1302, 0x1303, 0x1301]\n  server_name: example.ulfheim.net…",
+     "narration": "This opening message is readable by anyone on the network. It lists the **cipher suites** (bundles of encryption and hashing methods) the client supports, names the site it wants (**SNI**, the server_name field), and already includes a **key share**, the public key. TLS 1.3 saves a round trip by guessing which key-exchange method the server will accept.",
+     "kind": "request",
+     "state": [
+      {
+       "actor": "server",
+       "text": "Has client's random and public key"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s3"
+      },
+      {
+       "type": "source",
+       "sourceId": "s2"
+      },
+      {
+       "type": "source",
+       "sourceId": "s4"
+      }
+     ]
+    },
+    {
+     "id": "s3",
+     "from": "server",
+     "to": "server",
+     "label": "Choose settings, compute secret",
+     "payload": "chosen: TLS_AES_256_GCM_SHA384 + x25519\nserver public: 9fd7ad6d…2880b615\nshared = X25519(server private, client public)\n       = df4a291b…88447624",
+     "narration": "The server makes its own throwaway key pair and combines its private key with the client's public key. This is **Diffie-Hellman**: like each side mixing its secret paint into the other's public color, both can reach the same result, while an onlooker who sees only the public parts cannot.",
+     "kind": "internal",
+     "state": [
+      {
+       "actor": "server",
+       "text": "Shared secret df4a291b… computed"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s3"
+      },
+      {
+       "type": "source",
+       "sourceId": "s2"
+      }
+     ]
+    },
+    {
+     "id": "s4",
+     "from": "server",
+     "to": "client",
+     "label": "ServerHello",
+     "payload": "16 03 03 00 7a\nServerHello {\n  random: 707172…8f\n  cipher_suite: 0x1302\n  supported_versions: TLS 1.3\n  key_share: x25519 9fd7ad6d…2880b615\n}",
+     "narration": "The server announces its choices and sends its public key. This is the **last unencrypted handshake message**: the client now has what it needs to compute the same secret. The version fields in the record still look like older TLS so that picky network equipment lets it through; `supported_versions` carries the real answer.",
+     "kind": "response",
+     "state": [
+      {
+       "actor": "client",
+       "text": "Has server's public key"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s3"
+      },
+      {
+       "type": "source",
+       "sourceId": "s2"
+      }
+     ]
+    },
+    {
+     "id": "s5",
+     "from": "client",
+     "to": "client",
+     "label": "Derive handshake keys",
+     "payload": "shared = X25519(client private, server public) = df4a291b…88447624\ntranscript = SHA384(ClientHello ‖ ServerHello) = e05f…45bd\nHKDF → handshake secret bdbb…d299…",
+     "narration": "Both sides feed the shared secret and a **hash** (a short fingerprint) of the hellos into **HKDF**, a recipe that turns one secret into many separate keys. Each direction gets its own key. If anyone had altered either hello, the two sides would derive different keys and the next message would fail to decrypt.",
+     "kind": "internal",
+     "state": [
+      {
+       "actor": "client",
+       "text": "Handshake keys ready"
+      },
+      {
+       "actor": "server",
+       "text": "Derived the identical handshake keys"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s3"
+      },
+      {
+       "type": "source",
+       "sourceId": "s2"
+      }
+     ]
+    },
+    {
+     "id": "s6",
+     "from": "server",
+     "to": "client",
+     "label": "EncryptedExtensions",
+     "payload": "17 03 03 <len> | encrypted with server handshake key\n  inside: 08 00 00 02 00 00   (no extensions in this demo)",
+     "narration": "**These are the first encrypted bytes of the connection.** The cipher is an **AEAD**: it hides the content and adds a tag that exposes any tampering. This message carries extra settings, such as which application protocol to speak (for example HTTP/2), which no longer need to travel in the open.",
+     "kind": "response",
+     "state": [
+      {
+       "actor": "client",
+       "text": "First record decrypted successfully"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s3"
+      },
+      {
+       "type": "source",
+       "sourceId": "s2"
+      }
+     ]
+    },
+    {
+     "id": "s7",
+     "from": "server",
+     "to": "client",
+     "label": "Certificate",
+     "payload": "17 03 03 <len> | encrypted\nCertificate {\n  subject: C=US, CN=example.ulfheim.net\n  issuer:  C=US, O=Example CA\n  public key: RSA\n}",
+     "narration": "A **certificate** is like an ID card: it ties a site name to a long-term public key, and is signed by a **certificate authority (CA)**. It is encrypted, so a passive eavesdropper cannot read it. The card alone proves nothing, because anyone who has connected to the site can copy it.",
+     "kind": "response",
+     "state": [
+      {
+       "actor": "client",
+       "text": "Has the claimed identity, not yet proven"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s3"
+      },
+      {
+       "type": "source",
+       "sourceId": "s2"
+      }
+     ]
+    },
+    {
+     "id": "s8",
+     "from": "server",
+     "to": "client",
+     "label": "CertificateVerify",
+     "payload": "17 03 03 <len> | encrypted\n0f 00 01 04\n  algorithm: 08 04  (rsa_pss_rsae_sha256)\n  signature: 256 bytes over the transcript so far",
+     "narration": "The server uses the certificate's **private key** to make a **digital signature** over a hash of the conversation, including both fresh key shares. Only the key's owner can produce it, and the public key in the certificate can check it. An old signature cannot be replayed, since every conversation hashes differently.",
+     "kind": "response",
+     "state": [
+      {
+       "actor": "client",
+       "text": "Has proof to check"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s3"
+      },
+      {
+       "type": "source",
+       "sourceId": "s2"
+      }
+     ]
+    },
+    {
+     "id": "s9",
+     "from": "client",
+     "to": "trust",
+     "label": "Check identity",
+     "payload": "chain: example.ulfheim.net ← Example CA   trusted?\ndate: currently valid?\nname: subjectAltName matches example.ulfheim.net?\nsignature: verifies with certificat…",
+     "narration": "The client checks that a trusted CA vouches for the certificate, that it is in date, that its name matches the site requested, and that the signature verifies. All must pass, or an attacker could set up a perfectly encrypted channel while posing as the site. We assume Example CA, a demo authority, is trusted here.",
+     "kind": "request",
+     "state": [
+      {
+       "actor": "client",
+       "text": "Server identity accepted"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s5"
+      },
+      {
+       "type": "source",
+       "sourceId": "s2"
+      }
+     ],
+     "inferred": true
+    },
+    {
+     "id": "s10",
+     "from": "server",
+     "to": "client",
+     "label": "Server Finished",
+     "payload": "17 03 03 <len> | encrypted\n14 00 00 30\n  verify_data: HMAC-SHA384(finished_key, transcript hash)  (48 bytes)",
+     "narration": "**Finished** is a **MAC**, a checksum that only a holder of the secret key can compute, covering the whole handshake. The client recalculates it; a match confirms both saw the same messages, so nobody quietly weakened the choices. The server sends everything from ServerHello to here in one go, without waiting for replies.",
+     "kind": "response",
+     "state": [
+      {
+       "actor": "server",
+       "text": "Derives application traffic keys (server 01f7…ac27, client de2f…a9cc)"
+      },
+      {
+       "actor": "client",
+       "text": "Finished verified; derives the same application keys"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s2"
+      },
+      {
+       "type": "source",
+       "sourceId": "s3"
+      },
+      {
+       "type": "source",
+       "sourceId": "s4"
+      }
+     ]
+    },
+    {
+     "id": "s11",
+     "from": "client",
+     "to": "server",
+     "label": "Client Finished",
+     "payload": "14 03 03 00 01 01   (dummy ChangeCipherSpec)\n17 03 03 <len> | encrypted with client handshake key\n  14 00 00 30  verify_data: bff5…4d27",
+     "narration": "The client sends its own seal over the transcript, which the server must verify. The small ChangeCipherSpec record does nothing in TLS 1.3; it is camouflage for old network equipment. The client usually shows no certificate, so websites typically identify *you* later, for instance with a password.",
+     "kind": "request",
+     "state": [
+      {
+       "actor": "server",
+       "text": "Client Finished verified: handshake complete"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s3"
+      },
+      {
+       "type": "source",
+       "sourceId": "s2"
+      }
+     ]
+    },
+    {
+     "id": "s12",
+     "from": "client",
+     "to": "server",
+     "label": "Send 'ping' encrypted",
+     "payload": "17 03 03 00 15 | 21 bytes, client application key\n  decrypts to: 'ping' + 17 (type: application data)\n  plus a 16-byte authentication tag",
+     "narration": "**Here is the first encrypted byte of your actual data**, sent right behind Finished after only one round trip. It uses a new application key, separate from the handshake keys. The true record type is hidden inside the encryption; on a real website this would typically be an HTTP request.",
+     "kind": "request",
+     "state": [
+      {
+       "actor": "server",
+       "text": "Reads 'ping'"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s3"
+      },
+      {
+       "type": "source",
+       "sourceId": "s2"
+      },
+      {
+       "type": "source",
+       "sourceId": "s4"
+      }
+     ]
+    },
+    {
+     "id": "s13",
+     "from": "server",
+     "to": "client",
+     "label": "NewSessionTicket (×2)",
+     "payload": "17 03 03 <len> | server application key\nNewSessionTicket { lifetime: 7200 s, nonce: 0, ticket: 192 bytes }\nNewSessionTicket { lifetime: 7200 s, nonce: 1, ticke…",
+     "narration": "A **session ticket** is like a re-entry wristband. Next time, the client can present it as a **pre-shared key (PSK)** and skip the certificate and signature, usually still doing a fresh key exchange to protect past traffic.",
+     "kind": "event",
+     "state": [
+      {
+       "actor": "client",
+       "text": "Stores 2 tickets, each valid 2 hours"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s3"
+      },
+      {
+       "type": "source",
+       "sourceId": "s2"
+      }
+     ]
+    },
+    {
+     "id": "s14",
+     "from": "server",
+     "to": "client",
+     "label": "Reply 'pong' encrypted",
+     "payload": "17 03 03 <len> | server application key\n  decrypts to: 'pong' + 17",
+     "narration": "The reply comes back under the server's application key. An observer can still see addresses, timing, sizes and the site name in ClientHello, but cannot read `ping` or `pong`. Because the temporary private keys are discarded, stealing the certificate key later does not decrypt this recording (**forward secrecy**).",
+     "kind": "response",
+     "state": [
+      {
+       "actor": "client",
+       "text": "Reads 'pong'"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s3"
+      },
+      {
+       "type": "source",
+       "sourceId": "s4"
+      }
+     ]
+    }
+   ],
+   "branches": [
+    {
+     "id": "hello-retry",
+     "label": "Wrong key-share guess",
+     "description": "Suppose the server only accepts the secp256r1 method, which the client listed as supported but sent no key share for. The server asks it to try again, costing one extra round trip; the later keys then use secp256r1.",
+     "forkAfter": "s2",
+     "rejoinAt": "s3",
+     "steps": [
+      {
+       "id": "h1",
+       "from": "server",
+       "to": "client",
+       "label": "HelloRetryRequest",
+       "payload": "HelloRetryRequest {\n  cipher_suite: 0x1302\n  supported_versions: TLS 1.3\n  key_share.selected_group: secp256r1\n}",
+       "narration": "The server cannot compute a shared secret from an X25519 share it will not accept. Instead of failing, it names a method both support. If there were no common option at all, it would abort with an error message called an **alert**.",
+       "kind": "response",
+       "refs": [
+        {
+         "type": "source",
+         "sourceId": "s2"
+        },
+        {
+         "type": "source",
+         "sourceId": "s1"
+        }
+       ]
+      },
+      {
+       "id": "h2",
+       "from": "client",
+       "to": "client",
+       "label": "Make a new key pair",
+       "payload": "check: secp256r1 was offered, and no share was sent for it\ngenerate secp256r1 key pair",
+       "narration": "The client first checks that the request is legitimate: the method must be one it listed and not one it already sent a share for. Otherwise it aborts, and it also refuses a second retry request, which prevents endless loops.",
+       "kind": "internal",
+       "state": [
+        {
+         "actor": "client",
+         "text": "New secp256r1 private key"
+        }
+       ],
+       "refs": [
+        {
+         "type": "source",
+         "sourceId": "s2"
+        },
+        {
+         "type": "source",
+         "sourceId": "s1"
+        }
+       ]
+      },
+      {
+       "id": "h3",
+       "from": "client",
+       "to": "server",
+       "label": "Second ClientHello",
+       "payload": "ClientHello {\n  …same offer…\n  key_share: [secp256r1 <new public key>]\n}",
+       "narration": "The client replaces its old share with exactly one for the requested method. The first exchange stays in the transcript (the first hello as a hash), so an attacker cannot tamper with the retry unnoticed.",
+       "kind": "request",
+       "state": [
+        {
+         "actor": "server",
+         "text": "Now has a usable key share"
+        }
+       ],
+       "refs": [
+        {
+         "type": "source",
+         "sourceId": "s2"
+        },
+        {
+         "type": "source",
+         "sourceId": "s1"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "impostor",
+     "label": "Impostor with copied certificate",
+     "description": "An attacker answers in the server's place. It did its own key exchange, so encryption works, and it shows a copy of the real certificate, but it lacks the certificate's private key.",
+     "forkAfter": "s7",
+     "steps": [
+      {
+       "id": "x1",
+       "from": "server",
+       "to": "client",
+       "label": "Forged CertificateVerify",
+       "payload": "CertificateVerify {\n  algorithm: rsa_pss_rsae_sha256\n  signature: made with the attacker's own key\n}",
+       "narration": "Here the Server actor is the impostor. It must sign this conversation to continue, and without the real private key it can only send a signature that does not match the certificate.",
+       "kind": "error",
+       "refs": [
+        {
+         "type": "source",
+         "sourceId": "s2"
+        }
+       ],
+       "inferred": true
+      },
+      {
+       "id": "x2",
+       "from": "client",
+       "to": "client",
+       "label": "Signature check fails",
+       "payload": "verify(cert public key, transcript, signature) → FALSE",
+       "narration": "The public key from the copied certificate rejects the signature. This is why **encrypted does not mean authentic**: the channel was private, but it led to the wrong party.",
+       "kind": "error",
+       "state": [
+        {
+         "actor": "client",
+         "text": "Server identity rejected; no data sent"
+        }
+       ],
+       "refs": [
+        {
+         "type": "source",
+         "sourceId": "s2"
+        }
+       ]
+      },
+      {
+       "id": "x3",
+       "from": "client",
+       "to": "server",
+       "label": "Fatal alert, close",
+       "payload": "Alert { level: fatal(2), description: decrypt_error(51) }",
+       "narration": "The specification requires the client to end the handshake with `decrypt_error`, and a fatal alert closes the connection immediately. `ping` never leaves the client. Other certificate problems have their own alerts, such as `certificate_expired` or `unknown_ca`.",
+       "kind": "error",
+       "state": [
+        {
+         "actor": "client",
+         "text": "Connection closed"
+        }
+       ],
+       "refs": [
+        {
+         "type": "source",
+         "sourceId": "s2"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "sources": [
+   {
+    "id": "s1",
+    "title": "RFC 9846: The Transport Layer Security (TLS) Protocol Version 1.3",
+    "url": "https://www.rfc-editor.org/rfc/rfc9846.html",
+    "publisher": "IETF / RFC Editor",
+    "excerpt": "July 2026. Current TLS 1.3 spec; a minor, backward-compatible update that obsoletes RFC 8446. Forbids reusing KeyShare values between connections. Unacceptable key share leads to HelloRetryRequest.",
+    "kind": "web"
+   },
+   {
+    "id": "s2",
+    "title": "RFC 8446: TLS 1.3",
+    "url": "https://www.rfc-editor.org/rfc/rfc8446.html",
+    "publisher": "IETF / RFC Editor",
+    "excerpt": "Original TLS 1.3 spec (2018). Defines message flow, HelloRetryRequest, CertificateVerify, Finished, key schedule and alerts. Failed signature or Finished checks end the handshake with decrypt_error.",
+    "kind": "web"
+   },
+   {
+    "id": "s3",
+    "title": "The Illustrated TLS 1.3 Connection",
+    "url": "https://tls13.xargs.org/",
+    "publisher": "xargs.org",
+    "excerpt": "Byte-by-byte demo session with example.ulfheim.net: X25519, TLS_AES_256_GCM_SHA384, RSA-PSS signature, client sends 'ping', server sends two session tickets and 'pong'.",
+    "kind": "web"
+   },
+   {
+    "id": "s4",
+    "title": "A Detailed Look at RFC 8446 (a.k.a. TLS 1.3)",
+    "url": "https://blog.cloudflare.com/rfc-8446-aka-tls-1-3/",
+    "publisher": "Cloudflare",
+    "excerpt": "TLS 1.3 cuts the handshake to one round trip. Ephemeral Diffie-Hellman gives forward secrecy. Client guesses a key share; a wrong guess causes HelloRetryRequest. Signed transcript resists downgrades.",
+    "kind": "web"
+   },
+   {
+    "id": "s5",
+    "title": "RFC 9525: Service Identity in TLS",
+    "url": "https://www.rfc-editor.org/rfc/rfc9525.html",
+    "publisher": "IETF / RFC Editor",
+    "excerpt": "Clients match the hostname they wanted against the certificate's subjectAltName entries, not the Common Name. A wildcard covers only one left-most label.",
+    "kind": "web"
+   },
+   {
+    "id": "s6",
+    "title": "Post-quantum cryptography: browser support",
+    "url": "https://developers.cloudflare.com/ssl/post-quantum-cryptography/pqc-support/index.md",
+    "publisher": "Cloudflare Docs",
+    "excerpt": "Hybrid X25519MLKEM768 key agreement is on by default in Chrome 131+, Edge 131+, Firefox 132+ desktop and Safari 26+.",
+    "kind": "web"
+   }
+  ],
+  "level": "beginner",
+  "language": "English",
+  "provider": "claude-cli",
+  "costUsd": 0.282737,
+  "createdAt": "2026-11-28T09:16:50.420Z",
+  "updatedAt": "2026-11-28T09:19:17.171Z"
+ }
+}

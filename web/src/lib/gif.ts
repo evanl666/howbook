@@ -29,11 +29,11 @@ const CAPTION_H = 104;
 /** A packet's trip is this many frames; more is smoother but makes the file bigger. */
 const TRAVEL_FRAMES = 9;
 const FRAME_MS = 60;
-/** Pauses on each step are shorter than in the player: a GIF loops, and people re-watch. */
-const GIF_DWELL_FACTOR = 0.75;
-const MIN_HOLD_MS = 1800;
-const MAX_HOLD_MS = 5200;
-const INTRO_MS = 1400;
+/** Pauses on each step are shorter than in the player: a GIF loops, people re-watch, and it has to move within the first few seconds of a README or a post. */
+const GIF_DWELL_FACTOR = 0.55;
+const MIN_HOLD_MS = 1500;
+const MAX_HOLD_MS = 3800;
+const INTRO_MS = 1000;
 const END_MS = 2600;
 /** Taller stages than this are scaled down so the GIF stays a sensible size. */
 const MAX_STAGE_H = 860;
@@ -190,7 +190,7 @@ function drawFrame(ctx: CanvasRenderingContext2D, scene: schema.Scene, steps: sc
     arrowHead(ctx, g, color);
     if (geo.layout === "sequence" || isCur) {
       ctx.font = `${isCur ? 600 : 500} 12px ${FONT}`;
-      ctx.textAlign = g.self && geo.layout === "sequence" ? "left" : "center";
+      ctx.textAlign = g.labelAnchor === "start" ? "left" : g.labelAnchor === "end" ? "right" : "center";
       const label = geometry.fitText(s.label, g.labelWidth, 12);
       ctx.lineWidth = 4;
       ctx.strokeStyle = C.stage;

@@ -1,4 +1,5 @@
 import * as React from "react";
+import * as look from "../../../src/shared/look";
 import type * as schema from "../../../src/shared/schema";
 import * as api from "../lib/api";
 import * as router from "../lib/router";
@@ -385,7 +386,11 @@ export function BookPage({ id }: { id: string }) {
                     <span className="n">{i + 1}</span>
                     {c.title}
                   </h2>
-                  {c.goal && <p className="goal">{c.goal}</p>}
+                  {c.goal && (
+                  <p className="goal">
+                    <span className="goal-k">Goal</span> {look.chapterGoal(c.goal)}
+                  </p>
+                )}
                   {c.status === "pending" && (
                     <div className="chapter-wait">
                       <span className="dot pending" />

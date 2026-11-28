@@ -69,3 +69,15 @@ export function dwellMs(step: schema.Step): number {
   const chars = step.narration.length + (step.payload?.length ?? 0) / 3;
   return Math.min(MAX_DWELL_MS, Math.max(MIN_DWELL_MS, DWELL_BASE_MS + chars * DWELL_PER_CHAR_MS));
 }
+
+/**
+ * A chapter goal as a reader-facing line: older books phrase it as
+ * "The reader can …"; this drops that lead-in so it reads "Narrate …".
+ *
+ * @param goal - The goal text; may be empty.
+ * @returns The trimmed goal with a capitalized first letter, or "" for empty input.
+ */
+export function chapterGoal(goal: string): string {
+  const g = goal.trim().replace(/^(the )?(reader|learner|you)( will| can| should)?( be able to)?\s+/i, "");
+  return g ? g[0]!.toUpperCase() + g.slice(1) : "";
+}

@@ -55,6 +55,11 @@ describe("examples", () => {
     expect(examples.list(dir)).toEqual([{ name: "ping", kind: "flow", title: "Ping", description: "A tiny one." }]);
   });
 
+  it("sorts by order, then by name", () => {
+    const dir = folder({ "a.json": FLOW, "b.json": { ...FLOW, order: 2 }, "c.json": { ...FLOW, order: 1 } });
+    expect(examples.list(dir).map((e) => e.name)).toEqual(["c", "b", "a"]);
+  });
+
   it("opens a copy under a new id and refuses unknown names", () => {
     const dir = folder({ "ping.json": FLOW });
     const opened = examples.open("ping", dir);

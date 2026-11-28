@@ -40,6 +40,17 @@ describe("sequence layout", () => {
     expect(back.at(0).x).toBeGreaterThan(back.at(1).x);
   });
 
+  it("keeps self-step labels on the stage, looping left on the last actor", () => {
+    const wide: schema.Scene = { ...scene, actors: [...scene.actors, { id: "d", label: "D", kind: "service" }, { id: "e", label: "E", kind: "model" }] };
+    const g = layout.layout(wide, [step("1", "a", "a"), step("2", "e", "e")]);
+    const [first, last] = g.steps;
+    expect(first!.labelAnchor).toBe("start");
+    expect(first!.label.x + first!.labelWidth).toBeLessThanOrEqual(g.width);
+    expect(last!.labelAnchor).toBe("end");
+    expect(last!.label.x - last!.labelWidth).toBeGreaterThanOrEqual(0);
+    expect(last!.at(0.5).x).toBeLessThan(last!.at(0).x);
+  });
+
   it("handles a path with no steps", () => {
     const g = layout.layout(scene, []);
     expect(g.steps).toEqual([]);

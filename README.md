@@ -4,17 +4,18 @@
 
 [中文说明](#中文)
 
-![A Flow playing: what happens when you type a URL and press Enter](docs/flow-demo.gif)
+![A Flow playing: how ChatGPT streams its answer, token by token](docs/flow-demo.gif)
 
 You asked an AI how OAuth works. It gave you nine paragraphs and the words "authorization code" fourteen times. You still don't know who sends what to whom. HowBook draws it: the browser, Google, your server, and the code going from one to the next, one arrow at a time, with a pause on each so you can read why.
 
 ```bash
-npx howbook                                  # open the app
-npx howbook flow "how does a DNS lookup work"
-npx howbook "how does a database index make queries fast"
+npm i -g github:evanl666/howbook             # npm package coming soon: npx howbook
+howbook                                      # open the app
+howbook flow "how does a DNS lookup work"
+howbook "how does a database index make queries fast"
 ```
 
-Uses the Claude Code or Codex CLI you are already signed in to, or an API key. Everything stays on your machine.
+Uses the Claude Code or Codex CLI you are already signed in to, or an API key. Everything stays on your machine. Six finished examples open with no model at all: *URL to pixels*, *ChatGPT streaming*, *Sign in with Google*, *TLS 1.3*, *git push*, and a 3-chapter book on how an LLM answers.
 
 ## What you get
 
@@ -35,8 +36,13 @@ Uses the Claude Code or Codex CLI you are already signed in to, or an API key. E
 - **Diagrams everywhere.** Each chapter has playable scenes, plus key ideas, real code, and a short quiz.
 - **Ask about any line.** Select a sentence, press *Ask*. Or use the quick buttons: *Simpler*, *Example*, *Draw it*, *Go deeper*, *Why?* Answers can come with their own diagram, and you can keep following up. A good answer can go *into the book*, right where you were stuck.
 - **Notes that stay.** Highlight, write notes in the margin, mark parts to read later. If the book is rewritten under a note, the note tells you.
-- **Cards that come back.** Turn any line into a card; *Review* shows it again tomorrow, then less and less often (spaced repetition), until it sticks.
+- **Cards that come back.** Turn any line into a card and the AI writes a real recall question for it ("Why is…", "What happens when…") with a short answer. *Review* asks it, then brings it back less and less often (spaced repetition) until it sticks. *Practice anyway* when nothing is due.
 - **Export.** The whole book, diagrams included, as one HTML file.
+
+<table>
+<tr><td><img src="docs/flow.png" alt="A Flow in dark mode, with branches and step-by-step narration"></td><td><img src="docs/book.png" alt="A book with a question answered in the margin, including its own diagram"></td></tr>
+<tr><td align="center">A Flow: branches, controls, narration</td><td align="center">A Book: ask any line, the answer can draw</td></tr>
+</table>
 
 ## Install
 
@@ -50,7 +56,7 @@ Needs Node 20 or newer and one model:
 | OpenAI API (or compatible) | `export OPENAI_API_KEY=…` (and `OPENAI_BASE_URL` for others) |
 
 ```bash
-npx howbook          # or: npm i -g howbook && howbook
+npx github:evanl666/howbook                       # or: npm i -g github:evanl666/howbook && howbook
 ```
 
 It opens `http://localhost:4477`. The bundled examples, Mermaid diagrams and trace replays work with no model at all.
@@ -106,10 +112,13 @@ MIT license. Icons from [Lucide](https://lucide.dev) (ISC).
 你问 AI OAuth 是怎么回事，它回了九段话，"授权码"出现了十四次，你还是不知道到底谁把什么发给了谁。HowBook 把它画出来：浏览器、Google、你的服务器，授权码从哪儿到哪儿，一次一个箭头，每一步停一下，让你看清为什么。
 
 ```bash
-npx howbook                                  # 打开应用
-npx howbook flow "DNS 查询是怎么工作的"
-npx howbook "数据库索引为什么能让查询变快"
+npm i -g github:evanl666/howbook             # npm 包即将发布：npx howbook
+howbook                                      # 打开应用
+howbook flow "DNS 查询是怎么工作的"
+howbook "数据库索引为什么能让查询变快"
 ```
+
+自带 6 个示例，不需要模型就能打开：从输入网址到页面显示、ChatGPT 如何逐字输出、用 Google 登录、TLS 1.3 握手、git push，以及一本 3 章的"大模型如何回答你"。
 
 用你已经登录的 Claude Code 或 Codex CLI，或者 API key。所有内容都存在你自己的电脑上。
 
@@ -130,7 +139,7 @@ npx howbook "数据库索引为什么能让查询变快"
 - 每章都有可播放的图、要点、真实代码和小测验。
 - 选中任意一句点 *Ask* 追问，或用快捷按钮：*更简单*、*举个例子*、*画出来*、*再深入*、*为什么*。回答也可以带图，可以继续追问；好的回答可以一键*加进书里*。
 - 高亮、页边笔记、"稍后再读"标记；书被改写后，相关笔记会提示你。
-- 任何一句都能变成复习卡片，按间隔重复（明天、几天后、更久）回来考你。
+- 任何一句都能变成复习卡片：AI 会为它写一个真正的回忆题（"为什么……""当……时会发生什么"）和简短答案，按间隔重复回来考你；没有到期的卡片时也可以 *Practice anyway* 提前练。
 - 整本书（含所有动图）导出为一个 HTML 文件。
 
 ## 安装
@@ -138,7 +147,7 @@ npx howbook "数据库索引为什么能让查询变快"
 需要 Node 20+，以及一个模型（Claude Code CLI、Codex CLI、Anthropic API 或 OpenAI API，任选其一）。
 
 ```bash
-npx howbook
+npx github:evanl666/howbook
 ```
 
 打开 `http://localhost:4477`。自带示例、Mermaid 和 trace 回放不需要任何模型。

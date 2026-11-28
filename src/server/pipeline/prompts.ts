@@ -120,7 +120,7 @@ Return JSON:
   "subtitle": "one line promise of what the reader will understand",
   "sources": [{"id":"s1","title":"...","url":"https://...","publisher":"site or author","excerpt":"the key facts this source gives, concise (max ~80 words), close to the original wording"}],
   "glossary": [{"term":"...","definition":"one plain sentence"}],
-  "chapters": [{"title":"...","goal":"what the reader will understand after it","points":["key point", "..."],"scenes":["what the scene shows: who sends what to whom"],"sourceIds":["s1","s4"]}]
+  "chapters": [{"title":"...","goal":"what you will be able to explain after it, addressed to the reader, starting with a verb (e.g. \"Explain why ...\")","points":["key point", "..."],"scenes":["what the scene shows: who sends what to whom"],"sourceIds":["s1","s4"]}]
 }
 ${args.userText ? 'Include the reader material as a source with id "u1".' : ""}
 Source ids are s1, s2, ... (and u1 for reader material). 8 to 20 glossary terms the reader may not know.`;
@@ -153,7 +153,7 @@ Return JSON:
   "subtitle": "...",
   "sources": [{"id":"s1","title":"path/to/file.py","kind":"code","excerpt":"what this file does and why it matters (max ~60 words)"}, {"id":"s9","title":"commit abc123: add OAuth","kind":"commit","excerpt":"..."}, {"id":"s12","title":"Agent session 2026-11-02","kind":"session","excerpt":"..."}],
   "glossary": [{"term":"...","definition":"..."}],
-  "chapters": [{"title":"...","goal":"...","points":["..."],"scenes":["which flow, through which files/functions"],"sourceIds":["s1"],"files":["paths the writer should read"]}]
+  "chapters": [{"title":"...","goal":"what you will be able to explain after it, starting with a verb","points":["..."],"scenes":["which flow, through which files/functions"],"sourceIds":["s1"],"files":["paths the writer should read"]}]
 }
 Only list files that exist. 8 to 25 sources.`;
 }

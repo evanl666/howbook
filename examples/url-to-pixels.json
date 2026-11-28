@@ -1,0 +1,593 @@
+{
+ "kind": "flow",
+ "order": 1,
+ "description": "Press Enter on a URL and watch DNS, TCP, TLS and HTTP bring the page back.",
+ "flow": {
+  "id": "flow-2d29b89ac8",
+  "schemaVersion": 1,
+  "origin": "ai",
+  "prompt": "What happens when you type a URL into the browser and press Enter",
+  "title": "From URL to pixels: what happens when you press Enter",
+  "intro": "You'll follow one first-time visit to `https://www.example.com/books`: find the server's address, open a connection, secure it, ask for the page, then draw it. **Notice how much back-and-forth happens before any page content arrives**: after the address lookup, a new TCP + TLS 1.3 connection needs two round trips (there and back) before the browser can send its request [s1]. The IP address, header values and certificate details are made up for illustration; this is the TCP route using HTTP/2, while the newer HTTP/3 sets up its connection differently.",
+  "status": "ready",
+  "progress": [],
+  "scene": {
+   "id": "url-to-pixels",
+   "title": "Loading https://www.example.com/books, end to end",
+   "caption": "Watch the order: find the address, connect, prove identity, request, draw. Then try the two branches: a returning visit and a bad certificate.",
+   "layout": "sequence",
+   "actors": [
+    {
+     "id": "user",
+     "label": "You",
+     "kind": "user",
+     "note": "Types the address"
+    },
+    {
+     "id": "browser",
+     "label": "Browser",
+     "kind": "browser",
+     "note": "The app that fetches and draws web pages"
+    },
+    {
+     "id": "cache",
+     "label": "HTTP Cache",
+     "kind": "cache",
+     "note": "Saved copies of earlier responses, on your device"
+    },
+    {
+     "id": "resolver",
+     "label": "DNS Resolver",
+     "kind": "service",
+     "note": "Looks up addresses for you; often run by your internet provider"
+    },
+    {
+     "id": "dns",
+     "label": "DNS Name Servers",
+     "kind": "server",
+     "note": "Root, .com, and example.com's own server"
+    },
+    {
+     "id": "server",
+     "label": "Web Server",
+     "kind": "server",
+     "note": "The computer that serves www.example.com"
+    }
+   ],
+   "steps": [
+    {
+     "id": "s1",
+     "from": "user",
+     "to": "browser",
+     "label": "Type URL, press Enter",
+     "payload": "https://www.example.com/books ⏎",
+     "narration": "A **URL** is a web address: the *scheme* `https` (how to talk), the *host* `www.example.com` (whom to talk to) and the *path* `/books` (what you want). The address bar is also a search box, so the browser first decides whether you typed a URL or search words.",
+     "kind": "request",
+     "state": [
+      {
+       "actor": "browser",
+       "text": "input is a URL; host = www.example.com, path = /books"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s2"
+      }
+     ]
+    },
+    {
+     "id": "s2",
+     "from": "browser",
+     "to": "cache",
+     "label": "Look for saved copy",
+     "payload": "lookup: GET https://www.example.com/books\nresult: MISS",
+     "narration": "A **cache** is a store of earlier answers, like keeping a photocopy so you don't have to go back to the library. This is your first visit, so there is no copy and the browser must use the network.",
+     "kind": "request",
+     "state": [
+      {
+       "actor": "cache",
+       "text": "no entry for /books"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s6"
+      }
+     ]
+    },
+    {
+     "id": "s3",
+     "from": "browser",
+     "to": "resolver",
+     "label": "DNS query",
+     "payload": "A? www.example.com\n(\"what is its IPv4 address?\")",
+     "narration": "Networks deliver data to numeric **IP addresses**, not names. **DNS** (Domain Name System) is the internet's phone book, and the browser asks a **resolver** to look the name up; we assume the browser's and operating system's own saved answers are empty.",
+     "kind": "request",
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s1"
+      },
+      {
+       "type": "source",
+       "sourceId": "s3"
+      }
+     ]
+    },
+    {
+     "id": "s4",
+     "from": "resolver",
+     "to": "dns",
+     "label": "Follow the referrals",
+     "payload": "1. ask root  → \"ask the .com servers\"\n2. ask .com  → \"ask ns1.example.net\"\n3. ask ns1.example.net →\n   www.example.com  300  A  203.0.113.10",
+     "narration": "No single server knows every name, so with nothing cached the resolver asks down a hierarchy, like being redirected from a front desk to the right department. Only the last one, the **authoritative** server for this domain, gives the real answer; resolvers cache these results to skip the walk next time.",
+     "kind": "request",
+     "state": [
+      {
+       "actor": "resolver",
+       "text": "cached: www.example.com → 203.0.113.10 for 300 s"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s3"
+      }
+     ]
+    },
+    {
+     "id": "s5",
+     "from": "resolver",
+     "to": "browser",
+     "label": "Return IP address",
+     "payload": "www.example.com → 203.0.113.10\nTTL = 300",
+     "narration": "Now the browser knows where to send data. **TTL** (time to live) says this answer may be reused for 300 seconds, which saves lookups while still letting the site change its address later.",
+     "kind": "response",
+     "state": [
+      {
+       "actor": "browser",
+       "text": "server address = 203.0.113.10"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s3"
+      }
+     ]
+    },
+    {
+     "id": "s6",
+     "from": "browser",
+     "to": "server",
+     "label": "TCP SYN",
+     "payload": "SYN  → 203.0.113.10:443\nseq=1000",
+     "narration": "**TCP** is the protocol that delivers bytes reliably and in order. It starts with `SYN` (\"can we talk? my numbering starts at 1000\"), sent to **port** 443, the numbered door where HTTPS servers usually listen.",
+     "kind": "request",
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s1"
+      }
+     ]
+    },
+    {
+     "id": "s7",
+     "from": "server",
+     "to": "browser",
+     "label": "TCP SYN-ACK",
+     "payload": "SYN, ACK\nseq=5000  ack=1001",
+     "narration": "The server agrees, acknowledges the browser's number and shares its own. These numbers let each side notice missing data and put pieces back in order.",
+     "kind": "response",
+     "state": [
+      {
+       "actor": "server",
+       "text": "connection half-open, waiting for ACK"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s1"
+      }
+     ]
+    },
+    {
+     "id": "s8",
+     "from": "browser",
+     "to": "server",
+     "label": "ACK + TLS ClientHello",
+     "payload": "ACK ack=5001\nClientHello {\n  server_name: www.example.com,\n  versions: [TLS 1.3],\n  key_share: x25519 public value,\n  ALPN: [h2, http/1.1]\n}",
+     "narration": "`ACK` completes TCP's three-way handshake. TCP alone is readable by others on the path, so the browser starts **TLS** (the encryption behind the S in HTTPS), naming the site it wants, offering protocols (`h2` means HTTP/2) and sending its half of a key exchange.",
+     "kind": "request",
+     "state": [
+      {
+       "actor": "server",
+       "text": "TCP connection open"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s1"
+      },
+      {
+       "type": "source",
+       "sourceId": "s4"
+      }
+     ]
+    },
+    {
+     "id": "s9",
+     "from": "server",
+     "to": "browser",
+     "label": "ServerHello + certificate",
+     "payload": "ServerHello { key_share }\n🔒 EncryptedExtensions { ALPN: h2 }\n🔒 Certificate { www.example.com, issuer: Example CA }\n🔒 CertificateVerify { signature }\n🔒 Fini…",
+     "narration": "With both key shares, each side computes the **same secret without ever sending it**, so everything after `ServerHello` is encrypted. The **certificate** is the site's ID card, `CertificateVerify` proves the server holds the matching private key, and `Finished` confirms the handshake wasn't altered.",
+     "kind": "response",
+     "state": [
+      {
+       "actor": "server",
+       "text": "shared handshake keys derived"
+      },
+      {
+       "actor": "browser",
+       "text": "shared handshake keys derived"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s4"
+      }
+     ]
+    },
+    {
+     "id": "s10",
+     "from": "browser",
+     "to": "browser",
+     "label": "Verify the certificate",
+     "payload": "name matches www.example.com ✓\nsigned by a trusted CA chain ✓\nvalid 2026-10-01 … 2026-12-30 ✓\nhandshake signature ✓",
+     "narration": "Encryption is useless if you're encrypting to an impostor. The browser checks the name, the dates and that a **Certification Authority** (CA, a trusted ID issuer) it recognizes vouches for this certificate.",
+     "kind": "internal",
+     "state": [
+      {
+       "actor": "browser",
+       "text": "server identity confirmed"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s7"
+      },
+      {
+       "type": "source",
+       "sourceId": "s4"
+      }
+     ]
+    },
+    {
+     "id": "s11",
+     "from": "browser",
+     "to": "server",
+     "label": "Finished + GET /books",
+     "payload": "🔒 Finished\n🔒 :method: GET\n   :scheme: https\n   :authority: www.example.com\n   :path: /books\n   accept: text/html",
+     "narration": "At last the actual question, in **HTTP**, the language of web requests: `GET` means \"send me this\". The browser can send it right behind its `Finished`, so TLS 1.3 costs only one round trip before the request.",
+     "kind": "request",
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s4"
+      },
+      {
+       "type": "source",
+       "sourceId": "s1"
+      }
+     ]
+    },
+    {
+     "id": "s12",
+     "from": "server",
+     "to": "browser",
+     "label": "200 OK + HTML",
+     "payload": "🔒 :status: 200\ncontent-type: text/html\ncache-control: max-age=60\netag: \"books-v1\"\nstrict-transport-security: max-age=31536000\n\n<link rel=\"stylesheet\" href=\"/s…",
+     "narration": "`200` means success, and **headers** are labels describing the reply: keep it fresh for 60 s, here is its version tag (`etag`), and use only HTTPS for this site for a year. **HTML**, the page's text and structure, arrives in chunks because a new TCP connection starts slowly and speeds up (often about 14 KB in the first burst).",
+     "kind": "response",
+     "state": [
+      {
+       "actor": "cache",
+       "text": "saved /books: fresh 60 s, ETag \"books-v1\""
+      },
+      {
+       "actor": "browser",
+       "text": "remembers: example host is HTTPS-only (HSTS)"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s1"
+      },
+      {
+       "type": "source",
+       "sourceId": "s6"
+      },
+      {
+       "type": "source",
+       "sourceId": "s5"
+      }
+     ]
+    },
+    {
+     "id": "s13",
+     "from": "browser",
+     "to": "server",
+     "label": "Parse HTML, fetch files",
+     "payload": "🔒 GET /style.css\n🔒 GET /app.js",
+     "narration": "The browser turns HTML into the **DOM**, a tree of the page's elements, without waiting for the whole file. A *preload scanner* looks ahead and requests the **CSS** (styling) and **JavaScript** (behavior) early, here reusing the same connection; `defer` lets parsing continue while the script downloads.",
+     "kind": "request",
+     "state": [
+      {
+       "actor": "browser",
+       "text": "building the DOM tree"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s1"
+      },
+      {
+       "type": "source",
+       "sourceId": "s2"
+      }
+     ]
+    },
+    {
+     "id": "s14",
+     "from": "browser",
+     "to": "user",
+     "label": "Render the page",
+     "payload": "DOM + CSSOM → style → layout → paint → composite\n🖥️ \"Books\" appears",
+     "narration": "Once the files arrive, CSS becomes the **CSSOM** (a tree of style rules). The browser combines it with the DOM, works out each box's size and position (**layout**), fills in pixels (**paint**) and stacks any layers (**composite**); `app.js` runs after parsing and can make the page interactive or change it.",
+     "kind": "response",
+     "state": [
+      {
+       "actor": "browser",
+       "text": "style.css and app.js received; page on screen"
+      }
+     ],
+     "refs": [
+      {
+       "type": "source",
+       "sourceId": "s1"
+      }
+     ]
+    }
+   ],
+   "branches": [
+    {
+     "id": "stale-cache",
+     "label": "Returning visit: 304",
+     "description": "Rewind: you visited an hour ago, so the cache holds a copy older than its 60 s lifetime. The address lookup and connection still happen, but the page body need not be downloaded again. (Within 60 s, the browser could have used the copy without asking the server at all.)",
+     "forkAfter": "s10",
+     "rejoinAt": "s13",
+     "steps": [
+      {
+       "id": "c1",
+       "from": "cache",
+       "to": "browser",
+       "label": "Found a stale copy",
+       "payload": "/books  age ≈ 3600 s  >  max-age=60\nstatus: STALE\nETag: \"books-v1\"",
+       "narration": "In this version, the cache check found a copy. **Stale** doesn't mean wrong, only too old to trust without asking, so the browser keeps it and notes its version tag.",
+       "kind": "response",
+       "state": [
+        {
+         "actor": "cache",
+         "text": "stale copy held for revalidation"
+        }
+       ],
+       "refs": [
+        {
+         "type": "source",
+         "sourceId": "s6"
+        }
+       ]
+      },
+      {
+       "id": "c2",
+       "from": "browser",
+       "to": "server",
+       "label": "Conditional GET",
+       "payload": "🔒 Finished\n🔒 GET /books\nif-none-match: \"books-v1\"",
+       "narration": "The browser asks, \"send the page only if it differs from version books-v1.\" (A returning browser may also resume TLS with a saved key and skip the certificate; we show a full handshake.)",
+       "kind": "request",
+       "refs": [
+        {
+         "type": "source",
+         "sourceId": "s6"
+        },
+        {
+         "type": "source",
+         "sourceId": "s4"
+        }
+       ]
+      },
+      {
+       "id": "c3",
+       "from": "server",
+       "to": "browser",
+       "label": "304 Not Modified",
+       "payload": "🔒 :status: 304\ncache-control: max-age=60\netag: \"books-v1\"\n(no body)",
+       "narration": "The page hasn't changed, so the server replies with headers only. This still costs a round trip, but saves downloading the whole page.",
+       "kind": "response",
+       "state": [
+        {
+         "actor": "cache",
+         "text": "copy marked fresh again for 60 s"
+        }
+       ],
+       "refs": [
+        {
+         "type": "source",
+         "sourceId": "s6"
+        }
+       ]
+      },
+      {
+       "id": "c4",
+       "from": "cache",
+       "to": "browser",
+       "label": "Reuse saved HTML",
+       "payload": "<h1>Books</h1> …  (from local disk or memory)",
+       "narration": "The saved HTML feeds the same parsing and drawing process as a downloaded page. CSS and JavaScript files have their own cache rules, so some of the next requests might be skipped too.",
+       "kind": "response",
+       "refs": [
+        {
+         "type": "source",
+         "sourceId": "s6"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "bad-cert",
+     "label": "Expired certificate",
+     "description": "The server's certificate ran out on 2026-11-20 and today is 2026-11-28. The browser stops before sending any HTTP request.",
+     "forkAfter": "s9",
+     "steps": [
+      {
+       "id": "e1",
+       "from": "browser",
+       "to": "browser",
+       "label": "Certificate check fails",
+       "payload": "notAfter: 2026-11-20\ntoday:    2026-11-28  ✗ EXPIRED",
+       "narration": "An expired ID card is no longer accepted, even if the name is right. The browser can't treat this server as verified.",
+       "kind": "error",
+       "state": [
+        {
+         "actor": "browser",
+         "text": "server identity NOT trusted"
+        }
+       ],
+       "refs": [
+        {
+         "type": "source",
+         "sourceId": "s7"
+        },
+        {
+         "type": "source",
+         "sourceId": "s4"
+        }
+       ]
+      },
+      {
+       "id": "e2",
+       "from": "browser",
+       "to": "server",
+       "label": "Fatal TLS alert",
+       "payload": "Alert { fatal, certificate_expired }",
+       "narration": "TLS defines error messages called **alerts**, and after a fatal one both sides must close the connection. Your request, including any cookies (small saved data such as a login token), never leaves the browser.",
+       "kind": "error",
+       "state": [
+        {
+         "actor": "server",
+         "text": "connection closed"
+        }
+       ],
+       "refs": [
+        {
+         "type": "source",
+         "sourceId": "s4"
+        }
+       ]
+      },
+      {
+       "id": "e3",
+       "from": "browser",
+       "to": "user",
+       "label": "Show security warning",
+       "payload": "\"Your connection is not private\"\nNET::ERR_CERT_DATE_INVALID  (Chrome-style)",
+       "narration": "You see a warning instead of the page. If the browser already knows this site is HTTPS-only (**HSTS**), you can't click past it, which stops people from casually accepting an attacker's certificate.",
+       "kind": "error",
+       "refs": [
+        {
+         "type": "source",
+         "sourceId": "s5"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "sources": [
+   {
+    "id": "s1",
+    "title": "Populating the page: how browsers work",
+    "url": "https://developer.mozilla.org/en-US/docs/Web/Performance/Guides/How_browsers_work",
+    "publisher": "MDN Web Docs",
+    "excerpt": "DNS lookup, TCP three-way handshake, TLS; TCP + TLS 1.3 take two round trips before the request. Slow start; first chunk about 14KB. HTML becomes DOM, CSS becomes CSSOM; preload scanner; style, layout, paint, compositing.",
+    "kind": "web"
+   },
+   {
+    "id": "s2",
+    "title": "Inside look at modern web browser (part 2)",
+    "url": "https://developer.chrome.com/blog/inside-browser-part2",
+    "publisher": "Chrome for Developers",
+    "excerpt": "Chrome's UI thread decides search vs URL; the network thread does DNS and TLS, handles redirects, checks content type and Safe Browsing; a renderer process then receives the data and the navigation is committed.",
+    "kind": "web"
+   },
+   {
+    "id": "s3",
+    "title": "RFC 1034: Domain Names, Concepts and Facilities",
+    "url": "https://www.rfc-editor.org/rfc/rfc1034.html#section-5",
+    "publisher": "IETF",
+    "excerpt": "Resolvers answer from cache when possible; each record has a TTL. Servers without the answer return referrals to name servers closer to the target; the resolver follows them.",
+    "kind": "web"
+   },
+   {
+    "id": "s4",
+    "title": "RFC 8446: TLS 1.3",
+    "url": "https://www.rfc-editor.org/rfc/rfc8446.html",
+    "publisher": "IETF",
+    "excerpt": "ClientHello and ServerHello exchange key shares; the rest of the handshake is encrypted: EncryptedExtensions, Certificate, CertificateVerify, Finished. Error alerts such as certificate_expired are fatal. Session resumption uses a pre-shared key.",
+    "kind": "web"
+   },
+   {
+    "id": "s5",
+    "title": "Strict-Transport-Security header",
+    "url": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Strict-Transport-Security",
+    "publisher": "MDN Web Docs",
+    "excerpt": "Browser remembers HSTS hosts and rewrites http to https before loading. TLS errors on these hosts cannot be clicked through. The first visit is unprotected unless the domain is preloaded.",
+    "kind": "web"
+   },
+   {
+    "id": "s6",
+    "title": "HTTP caching",
+    "url": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Caching",
+    "publisher": "MDN Web Docs",
+    "excerpt": "Responses are fresh for max-age seconds, then stale. A stale copy is revalidated with If-None-Match and its ETag; an unchanged resource returns 304 Not Modified with no body.",
+    "kind": "web"
+   },
+   {
+    "id": "s7",
+    "title": "Transport Layer Security (TLS)",
+    "url": "https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Transport_Layer_Security",
+    "publisher": "MDN Web Docs",
+    "excerpt": "A certificate binds a website's public key to its domain name and is issued by a Certification Authority. Server authentication defends against manipulator-in-the-middle attacks.",
+    "kind": "web"
+   }
+  ],
+  "level": "beginner",
+  "language": "auto",
+  "provider": "claude-cli",
+  "costUsd": 0.290283,
+  "createdAt": "2026-11-28T09:01:45.939Z",
+  "updatedAt": "2026-11-28T09:04:05.768Z"
+ }
+}

@@ -17,6 +17,8 @@ const SEQ_BOTTOM = 26;
 /** Self-calls loop out this far to the right of the lifeline. */
 const SELF_LOOP_W = 34;
 const SELF_LOOP_H = 22;
+/** How many actor columns a self-step's label may span. */
+const SELF_LABEL_COLS = 1.6;
 
 const FLOW_NODE_W = 150;
 const FLOW_NODE_H = 54;
@@ -49,6 +51,8 @@ export interface StepGeometry {
   label: Point;
   /** Width available for the label text. */
   labelWidth: number;
+  /** How the label text aligns to `label.x`. */
+  labelAnchor: "start" | "middle" | "end";
   self: boolean;
 }
 
@@ -107,18 +111,24 @@ function sequenceLayout(scene: schema.Scene, steps: schema.Step[]): Geometry {
     const x1 = cx(s.from);
     const x2 = cx(s.to);
     if (s.from === s.to) {
+      // A self-step owns its row, so its label may cross a lifeline or two (they sit under the label's halo).
+      // Loop out to the right, unless the label would run off the stage (the last actors).
+      const wanted = Math.max(colW * SELF_LABEL_COLS - SELF_LOOP_W - 16, 90);
+      const left = x1 + SELF_LOOP_W + 8 + wanted > STAGE_WIDTH - PAD_X / 2;
+      const side = left ? -1 : 1;
       const pts = [
         { x: x1, y: y - SELF_LOOP_H / 2 },
-        { x: x1 + SELF_LOOP_W, y: y - SELF_LOOP_H / 2 },
-        { x: x1 + SELF_LOOP_W, y: y + SELF_LOOP_H / 2 },
-        { x: x1 + 2, y: y + SELF_LOOP_H / 2 },
+        { x: x1 + side * SELF_LOOP_W, y: y - SELF_LOOP_H / 2 },
+        { x: x1 + side * SELF_LOOP_W, y: y + SELF_LOOP_H / 2 },
+        { x: x1 + side * 2, y: y + SELF_LOOP_H / 2 },
       ];
       return {
         id: s.id,
         d: `M${pts[0]!.x},${pts[0]!.y} H${pts[1]!.x} V${pts[2]!.y} H${pts[3]!.x}`,
         at: (t) => alongPolyline(pts, t),
-        label: { x: x1 + SELF_LOOP_W + 8, y: y + 4 },
-        labelWidth: Math.max(colW - SELF_LOOP_W - 16, 90),
+        label: { x: x1 + side * (SELF_LOOP_W + 8), y: y + 4 },
+        labelWidth: wanted,
+        labelAnchor: left ? "end" : "start",
         self: true,
       };
     }
@@ -132,6 +142,7 @@ function sequenceLayout(scene: schema.Scene, steps: schema.Step[]): Geometry {
       at: (t) => lerp(a, b, t),
       label: { x: (x1 + x2) / 2, y: y - 9 },
       labelWidth: Math.abs(x2 - x1) - 12,
+      labelAnchor: "middle",
       self: false,
     };
   });
@@ -207,7 +218,7 @@ function flowLayout(scene: schema.Scene, steps: schema.Step[]): Geometry {
           y: u * u * u * p0.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * p3.y,
         };
       };
-      return { id: s.id, d: `M${p0.x},${p0.y} C${c1.x},${c1.y} ${c2.x},${c2.y} ${p3.x},${p3.y}`, at, label: { x: top.x, y: top.y - 40 }, labelWidth: 160, self: true };
+      return { id: s.id, d: `M${p0.x},${p0.y} C${c1.x},${c1.y} ${c2.x},${c2.y} ${p3.x},${p3.y}`, at, label: { x: top.x, y: top.y - 40 }, labelWidth: 160, labelAnchor: "middle", self: true };
     }
     const ca = { x: A.x + A.w / 2, y: A.y + A.h / 2 };
     const cb = { x: B.x + B.w / 2, y: B.y + B.h / 2 };
@@ -231,6 +242,7 @@ function flowLayout(scene: schema.Scene, steps: schema.Step[]): Geometry {
       at,
       label: { x: mid.x, y: mid.y - 8 },
       labelWidth: Math.max(len - w, 110),
+      labelAnchor: "middle",
       self: false,
     };
   });

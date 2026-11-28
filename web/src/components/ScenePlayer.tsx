@@ -21,6 +21,8 @@ const VERDICT_MS = 650;
 /** Tallest the stage gets before it scrolls, so long sequences fit a screen. */
 const MAX_STAGE_PX = 560;
 const MAX_STAGE_PX_COMPACT = 360;
+/** Re-center the stage once the current row passes this fraction of its height, so the next rows stay visible. */
+const SCROLL_AT_FRACTION = 0.6;
 /** Smallest stage before it scrolls, so a short window still shows a few rows. */
 const MIN_STAGE_PX = 240;
 /** Page height used around the stage (header, title, lead, actor row, narration, controls), so the narration stays on screen. */
@@ -157,7 +159,7 @@ export function ScenePlayer(props: ScenePlayerProps) {
     if (!el || !s || geo.layout !== "sequence") return;
     const scale = el.clientWidth / geo.width;
     const y = (s.at(0).y - geometry.SEQ_HEADER_H) * scale;
-    if (y < el.scrollTop + 40 || y > el.scrollTop + el.clientHeight - 60) el.scrollTo({ top: Math.max(0, y - el.clientHeight / 2), behavior: "smooth" });
+    if (y < el.scrollTop + 40 || y > el.scrollTop + el.clientHeight * SCROLL_AT_FRACTION) el.scrollTo({ top: Math.max(0, y - el.clientHeight / 2), behavior: "smooth" });
   }, [cur, geo]);
 
   const togglePlay = () => {
@@ -332,7 +334,7 @@ export function ScenePlayer(props: ScenePlayerProps) {
       <g key={s.id + i} className="arrow" opacity={opacity}>
         <path d={g.d} fill="none" stroke={color} strokeWidth={isCur ? 2.2 : 1.5} strokeDasharray={look.KIND_DASH[s.kind].join(" ") || undefined} markerEnd={`url(#${mid}-${marker})`} />
         {showLabel && (
-          <text x={g.label.x} y={g.label.y} fontSize={fs} fontWeight={isCur ? 600 : 500} fill={isCur ? "var(--text)" : "var(--soft)"} textAnchor={g.self && geo.layout === "sequence" ? "start" : "middle"} stroke="var(--stage)" strokeWidth={4} paintOrder="stroke" strokeLinejoin="round">
+          <text x={g.label.x} y={g.label.y} fontSize={fs} fontWeight={isCur ? 600 : 500} fill={isCur ? "var(--text)" : "var(--soft)"} textAnchor={g.labelAnchor} stroke="var(--stage)" strokeWidth={4} paintOrder="stroke" strokeLinejoin="round">
             {geometry.fitText(s.label, g.labelWidth, fs)}
           </text>
         )}

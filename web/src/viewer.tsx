@@ -3,6 +3,7 @@
  * (`<script id="howbook-data">`). Plays offline; no server, no model.
  */
 import * as React from "react";
+import * as look from "../../src/shared/look";
 import * as ReactDOM from "react-dom/client";
 import type * as schema from "../../src/shared/schema";
 import { BlockView } from "./components/Blocks";
@@ -100,7 +101,11 @@ function BookView({ book }: { book: schema.Book }) {
                   <span className="n">{i + 1}</span>
                   {c.title}
                 </h2>
-                {c.goal && <p className="goal">{c.goal}</p>}
+                {c.goal && (
+                  <p className="goal">
+                    <span className="goal-k">Goal</span> {look.chapterGoal(c.goal)}
+                  </p>
+                )}
                 {c.blocks.map((b) => (
                   <div key={b.id} className="block">
                     <BlockView block={b} />

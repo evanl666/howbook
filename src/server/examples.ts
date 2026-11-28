@@ -19,7 +19,8 @@ export interface ExampleInfo {
   description: string;
 }
 
-type ExampleFile = { kind: "flow"; flow: unknown; description?: string } | { kind: "book"; book: unknown; description?: string };
+/** `order` sorts the gallery (lowest first); examples without one come last, by name. */
+type ExampleFile = ({ kind: "flow"; flow: unknown } | { kind: "book"; book: unknown }) & { description?: string; order?: number };
 
 const NAME = /^[a-z0-9][a-z0-9-]*$/;
 
@@ -38,13 +39,13 @@ function read(dir: string, name: string): ExampleFile | undefined {
 }
 
 /**
- * Lists the bundled examples, flows first.
+ * Lists the bundled examples by their `order`, then by name.
  *
  * @param dir - Folder to read; defaults to the bundled one. A missing folder gives an empty list.
  */
 export function list(dir = examplesDir()): ExampleInfo[] {
   if (!dir || !fs.existsSync(dir)) return [];
-  const out: ExampleInfo[] = [];
+  const out: (ExampleInfo & { order: number })[] = [];
   for (const file of fs.readdirSync(dir).sort()) {
     const name = file.replace(/\.json$/, "");
     if (!file.endsWith(".json") || !NAME.test(name)) continue;
@@ -53,9 +54,9 @@ export function list(dir = examplesDir()): ExampleInfo[] {
     const doc = (ex.kind === "flow" ? ex.flow : ex.book) as { title?: string; subtitle?: string; intro?: string } | undefined;
     if (!doc?.title) continue;
     const fallback = ex.kind === "book" ? doc.subtitle : doc.intro?.split("\n")[0];
-    out.push({ name, kind: ex.kind, title: doc.title, description: ex.description ?? fallback ?? "" });
+    out.push({ name, order: ex.order ?? Number.MAX_SAFE_INTEGER, kind: ex.kind, title: doc.title, description: ex.description ?? fallback ?? "" });
   }
-  return out.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "flow" ? -1 : 1));
+  return out.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name)).map(({ order: _order, ...info }) => info);
 }
 
 /**
