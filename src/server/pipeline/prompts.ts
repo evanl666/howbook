@@ -1,0 +1,279 @@
+/**
+ * Prompts. The quality of a book is mostly decided here, so the rules for good
+ * explanations and good scenes are spelled out for the model in detail.
+ */
+import * as schema from "../../shared/schema";
+
+export type Length = "short" | "standard" | "deep";
+
+/** Chapters per book length: short is a quick read, deep is a weekend. */
+export const CHAPTERS_BY_LENGTH: Record<Length, string> = {
+  short: "3",
+  standard: "5 to 6",
+  deep: "8 to 10",
+};
+
+const LEVEL_TEXT: Record<schema.Level, string> = {
+  beginner: "a beginner: assume no background, define every term the first time, lean on analogies",
+  intermediate: "a working practitioner: skip the basics they surely know, focus on mechanisms and why",
+  expert: "an expert: be dense and precise, cover internals, trade-offs and edge cases",
+};
+
+/** Builds the reader description used by every prompt. */
+export function readerLine(level: schema.Level, knows: string, language: string): string {
+  const lang =
+    language === "auto"
+      ? "Write in the same language as the reader's request (Chinese request → Simplified Chinese; keep technical terms like HTTP, TLS, API in English)."
+      : `Write in ${language}; keep standard technical terms in English where that is how practitioners say them.`;
+  return `The reader is ${LEVEL_TEXT[level]}.${knows.trim() ? ` What they already know or want to focus on: ${knows.trim()}.` : ""} ${lang}`;
+}
+
+export const SYSTEM = `You are HowBook, a world-class technical teacher and explainer, in the spirit of the best "how it works" writing (Julia Evans, Bartosz Ciechanowski, Josh Comeau). You turn a topic, a set of notes or a code repository into a clear, accurate, vivid book that makes the reader truly understand how something works and why.
+
+Principles:
+- Accuracy over everything. Never invent facts, numbers, file paths or APIs. When you infer something that the sources or code do not state, say so ("probably", "likely") or mark the scene step "inferred": true.
+- Start from something concrete (one real request, one real example), then generalize.
+- Explain WHY, not only WHAT: the problem each piece solves and what would break without it.
+- Use realistic, consistent example values (the same user id, the same URL) across a chapter.
+- Short paragraphs, plain words, bold the key idea of a section. No filler, no hype, no "in this chapter we will".
+
+You always answer with a single JSON object and nothing else: no prose before or after, no markdown fences.`;
+
+/** Rules for scenes, shared by chapter writing and follow-up answers. */
+export const SCENE_RULES = `SCENES (animated, step-through diagrams) are the heart of HowBook. The reader presses play and watches a packet travel between actors, one step at a time, with your narration.
+A scene block: {"type":"scene","scene":{
+  "id": "short-kebab-id",
+  "title": "What this scene shows, e.g. 'A login request, end to end'",
+  "caption": "one sentence on what to watch for",
+  "layout": "sequence" | "flow",
+  "actors": [{"id":"browser","label":"Browser","kind":"browser","note":"optional one-line role"}],
+  "steps": [{"id":"s1","from":"browser","to":"api","label":"POST /login","payload":"{email, password}","narration":"What happens and why, 1-3 sentences.","kind":"request","state":[{"actor":"db","text":"session row created"}],"refs":[{"type":"source","sourceId":"s2"}]}],
+  "branches": [{"id":"bad-password","label":"Wrong password","description":"what changes","forkAfter":"s3","rejoinAt":"s7","steps":[ ...steps with new unique ids... ]}]
+}}
+Rules:
+- layout "sequence" for messages over time between parties (requests, protocols, handshakes, event flows). "flow" for pipelines and architecture where the shape of the system matters.
+- 3 to 7 actors (hard max 10). actor kind is one of: user, browser, client, mobile, server, gateway, service, function, database, cache, queue, storage, external, auth, worker, model, concept.
+- Main path: 4 to 14 steps (hard max 28). A step goes from one actor to another; use from == to for work inside one actor (kind "internal").
+- step kind: request, response, event, async, internal, error.
+- label: a short verb phrase or message name (max ~6 words). payload: the concrete data that travels, in code-ish form ("GET /orders/42  Cookie: sid=9f2c", "ClientHello{versions:[TLS1.3], key_share:x25519}"). Omit payload only when nothing concrete travels.
+- narration: what happens at this step AND why it matters. This is what the reader reads while the packet moves. Make each one teach something.
+- state: what changes inside an actor because of this step (a row written, a cache filled, a key derived). Use it; it makes the scene feel alive.
+- refs: cite the source ids (or code lines) that back the step. If nothing backs it, set "inferred": true.
+- branches: add 1 or 2 realistic alternative paths when they teach something (error, cache miss, retry, timeout, expired token, resumed session). forkAfter is a main step id; rejoinAt (optional) is a later main step id where the branch returns to the main path; omit rejoinAt if the branch ends the story.
+- All step ids are unique across the main path and all branches. Every from/to/state actor must be an actor id.`;
+
+const BLOCK_RULES = `BLOCKS a chapter is made of (in reading order):
+- {"type":"markdown","md":"..."}  GitHub markdown. Use ### and #### headings inside a chapter (never # or ##). Cite sources inline as [s1] or [s1][s3] right after the claim they back.
+- {"type":"scene","scene":{...}}  see SCENES.
+- {"type":"callout","tone":"insight"|"warning"|"tip"|"story","title":"...","md":"..."}  for the one idea to remember, a common mistake, a practical tip, or a short history/backstory.
+- {"type":"code","lang":"python","code":"...","caption":"...","ref":{"file":"path/in/repo","startLine":10,"endLine":24}}  ref only for real repository code (then the code is shown exactly from the file); without ref the code is an illustration.
+- {"type":"quiz","question":"...","options":["...","...","..."],"answer":1,"explanation":"..."}  answer is the 0-based index. Ask about why or what-if, not trivia.`;
+
+/** The research step for a topic or a set of user notes. */
+export function topicResearchPrompt(args: {
+  request: string;
+  userText?: string;
+  level: schema.Level;
+  knows: string;
+  language: string;
+  length: Length;
+  web: boolean;
+}): string {
+  const material = args.userText
+    ? `\nThe reader gave this material. Treat it as the primary source (id "u1"); ${args.web ? "use web research to check and extend it" : "do not add outside facts beyond common knowledge"}.\n<material>\n${args.userText}\n</material>\n`
+    : "";
+  return `The reader wants to understand: ${args.request}
+${readerLine(args.level, args.knows, args.language)}
+${material}
+Your job now is RESEARCH and PLANNING, not writing the book.
+${args.web ? `1. Research the topic on the web. Prefer primary and authoritative sources: specifications/RFCs, official docs, the original papers, well-known engineering blogs. Look at 8 to 15 sources. Read the important ones, do not rely on search snippets.` : "1. Work from the material and well-established knowledge."}
+2. Plan a book of ${CHAPTERS_BY_LENGTH[args.length]} chapters that takes this reader from where they are to real understanding. The first chapter gives the big picture (one end-to-end scene of the whole thing). Later chapters zoom into the parts that matter most. Order chapters so each builds on the previous ones.
+3. For each chapter, plan which scenes (animated diagrams of something moving: a request, a message, data, a signal) would make it click.
+
+Return JSON:
+{
+  "title": "a clear book title",
+  "subtitle": "one line promise of what the reader will understand",
+  "sources": [{"id":"s1","title":"...","url":"https://...","publisher":"site or author","excerpt":"the key facts this source gives, concise (max ~80 words), close to the original wording"}],
+  "glossary": [{"term":"...","definition":"one plain sentence"}],
+  "chapters": [{"title":"...","goal":"what the reader will understand after it","points":["key point", "..."],"scenes":["what the scene shows: who sends what to whom"],"sourceIds":["s1","s4"]}]
+}
+${args.userText ? 'Include the reader material as a source with id "u1".' : ""}
+Source ids are s1, s2, ... (and u1 for reader material). 8 to 20 glossary terms the reader may not know.`;
+}
+
+/** The research step for a code repository. */
+export function repoResearchPrompt(args: {
+  request: string;
+  repoName: string;
+  context: string;
+  level: schema.Level;
+  knows: string;
+  language: string;
+  length: Length;
+}): string {
+  return `The reader wants to understand the code repository "${args.repoName}"${args.request.trim() ? `, with this focus: ${args.request}` : ""}.
+${readerLine(args.level, args.knows, args.language)}
+
+You can read the repository with your file tools (list, read, search). Here is what was already gathered:
+${args.context}
+
+Your job now is RESEARCH and PLANNING, not writing the book.
+1. Read the code to learn what the product does, its architecture, its main entry points, and the 2 to 4 most important flows (for a web app: how a request is handled end to end; for a CLI: what happens when a command runs; for a library: what happens on the main API call).
+2. If git history or agent sessions are given, learn how the product was built: the order things were added, notable decisions and fixes.
+3. Plan a book of ${CHAPTERS_BY_LENGTH[args.length]} chapters. Chapter 1: what it is and the architecture (one "flow" scene of the whole system). Then one chapter per important flow (each with a "sequence" scene that follows one real request/command through the real functions). Include a chapter "How it was built" when history is available. End with "Where to change things" (how to add a feature safely).
+
+Return JSON:
+{
+  "title": "...",
+  "subtitle": "...",
+  "sources": [{"id":"s1","title":"path/to/file.py","kind":"code","excerpt":"what this file does and why it matters (max ~60 words)"}, {"id":"s9","title":"commit abc123: add OAuth","kind":"commit","excerpt":"..."}, {"id":"s12","title":"Agent session 2026-11-02","kind":"session","excerpt":"..."}],
+  "glossary": [{"term":"...","definition":"..."}],
+  "chapters": [{"title":"...","goal":"...","points":["..."],"scenes":["which flow, through which files/functions"],"sourceIds":["s1"],"files":["paths the writer should read"]}]
+}
+Only list files that exist. 8 to 25 sources.`;
+}
+
+/** Writing one chapter from the plan. */
+export function chapterPrompt(args: {
+  bookTitle: string;
+  plan: string;
+  chapterIndex: number;
+  chapterCount: number;
+  chapter: string;
+  sources: string;
+  level: schema.Level;
+  knows: string;
+  language: string;
+  repo: boolean;
+}): string {
+  return `You are writing chapter ${args.chapterIndex + 1} of ${args.chapterCount} of the book "${args.bookTitle}".
+${readerLine(args.level, args.knows, args.language)}
+
+The whole book plan (for context; write ONLY your chapter):
+${args.plan}
+
+YOUR CHAPTER:
+${args.chapter}
+
+SOURCES you may cite (cite as [s1] in markdown, and in scene step refs):
+${args.sources}
+${args.repo ? "\nThis book is about a code repository. Read the files you need with your tools before writing. Code refs and file paths must be exact (real file, real line numbers you have read). Prefer showing real code with a ref over illustrations.\n" : ""}
+Write the chapter: 900 to 1800 words of markdown in total, plus at least one scene (two if the chapter covers two processes), one or two callouts, and exactly one quiz at the end. Interleave: introduce with markdown, then the scene right where the process is described, then markdown that unpacks what the reader just watched.
+
+${BLOCK_RULES}
+
+${SCENE_RULES}
+
+Return JSON: {"summary":"two sentences: what this chapter explains","blocks":[ ... ]}`;
+}
+
+/** Extra instruction per quick action on a follow-up question. */
+export const ASK_ACTIONS: Record<schema.AskAction, string> = {
+  custom: "Answer the reader's question directly and completely.",
+  simpler: "Explain it again much more simply: assume less, use an everyday analogy, then map the analogy back to the real thing.",
+  example: "Teach through one concrete worked example with realistic values, step by step.",
+  draw: "Answer mainly with a scene (an animated diagram) that shows it, plus a short markdown paragraph before it.",
+  deeper: "Go one level deeper: the underlying mechanism, edge cases, and why it was designed this way.",
+  why: "Explain why it is done this way: the problem it solves, the alternatives, and why they were not chosen.",
+};
+
+/** A follow-up question anchored to a place in the book. */
+export function askPrompt(args: {
+  bookTitle: string;
+  chapterTitle: string;
+  context: string;
+  quote?: string;
+  history: string;
+  question: string;
+  action: schema.AskAction;
+  sources: string;
+  level: schema.Level;
+  knows: string;
+  language: string;
+  repo: boolean;
+}): string {
+  return `The reader is reading the book "${args.bookTitle}", chapter "${args.chapterTitle}", and asks a follow-up question.
+${readerLine(args.level, args.knows, args.language)}
+
+WHAT THEY ARE LOOKING AT:
+${args.context}
+${args.quote ? `\nThey selected: "${args.quote}"\n` : ""}
+${args.history ? `EARLIER QUESTIONS IN THIS THREAD:\n${args.history}\n` : ""}
+SOURCES you may cite as [s1]:
+${args.sources}
+${args.repo ? "\nThis book is about a code repository; read the code with your tools when it helps, and cite exact files and lines.\n" : ""}
+QUESTION: ${args.question}
+HOW TO ANSWER: ${ASK_ACTIONS[args.action]}
+
+Keep it focused: 150 to 600 words. Add a scene whenever something moves or happens in order. Do not repeat what the reader is already looking at; build on it.
+
+${BLOCK_RULES}
+
+${SCENE_RULES}
+
+Return JSON: {"blocks":[ ... ],"followUps":["2 or 3 natural next questions this reader might ask, short"]}`;
+}
+
+/** Asks the model to fix its own output. */
+export function repairPrompt(original: string, previous: string, problems: string[]): string {
+  return `${original}
+
+---
+Your previous answer had problems:
+${problems.map((p) => `- ${p}`).join("\n")}
+
+Previous answer:
+${previous.slice(0, 60_000)}
+
+Return the corrected, complete JSON object only.`;
+}
+
+/** One standalone animated diagram (Flow). */
+export function flowPrompt(args: { request: string; level: schema.Level; knows: string; language: string; web: boolean }): string {
+  return `The reader wants to SEE how this works, as one animated step-through diagram: ${args.request}
+${readerLine(args.level, args.knows, args.language)}
+${args.web ? "First check the facts on the web (official docs, specs, well-known engineering posts); read 3 to 8 sources. " : ""}Then design ONE excellent scene that shows the process end to end, with a concrete running example, and 1 or 2 branches for the most instructive alternative paths (failure, cache miss, retry...).
+The narration must teach: each step says what happens and why. Payloads must be concrete and realistic.
+
+${SCENE_RULES}
+
+Return JSON:
+{
+  "title": "short title",
+  "intro": "2 to 4 sentences of markdown: what the reader is about to watch and the one thing to notice. Cite sources as [s1].",
+  "sources": [{"id":"s1","title":"...","url":"https://...","publisher":"...","excerpt":"key facts, max ~60 words"}],
+  "scene": { ... }
+}`;
+}
+
+/** Adds teaching narration to a scene made from Mermaid or a real trace. */
+export function narratePrompt(args: { scene: string; context: string; level: schema.Level; language: string }): string {
+  return `Here is an animated diagram (scene) that was imported${args.context ? ` (${args.context})` : ""}. Its structure is correct but its narration is bare.
+${readerLine(args.level, "", args.language)}
+
+SCENE:
+${args.scene}
+
+Rewrite the teaching text WITHOUT changing the structure: for every step id, write a narration (1 to 3 sentences: what happens and why it matters), and where it helps a short concrete payload and state changes. Keep facts from the scene (timings, status codes, names) exact; mark anything you infer with "probably".
+Return JSON:
+{
+  "title": "a clearer title",
+  "intro": "2 to 4 sentences of markdown: what this shows and what to notice",
+  "actors": [{"id":"existing actor id","note":"one-line role"}],
+  "steps": [{"id":"existing step id","narration":"...","payload":"optional","state":[{"actor":"actor id","text":"..."}]}]
+}`;
+}
+
+/** Changes a scene by the reader's instruction. */
+export function editScenePrompt(args: { scene: string; instruction: string; language: string }): string {
+  return `Here is an animated diagram (scene) as JSON:
+${args.scene}
+
+Change it as the reader asks: ${args.instruction}
+Keep everything that the request does not touch. Keep the language of the existing text${args.language !== "auto" ? ` (${args.language})` : ""}.
+
+${SCENE_RULES}
+
+Return JSON: {"title":"...","intro":"updated intro (markdown, may be unchanged)","scene":{ ...the complete new scene... }}`;
+}

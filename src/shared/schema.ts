@@ -1,0 +1,288 @@
+/**
+ * The HowBook data model: a book is chapters of blocks, and a scene block is a
+ * playable, step-by-step diagram. The server and the web app share these schemas.
+ */
+import * as z from "zod";
+
+/** Longest short label on an actor or an arrow, so it fits on the stage. */
+export const MAX_LABEL_CHARS = 48;
+/** Longest payload shown on a moving packet; longer text is clipped. */
+export const MAX_PAYLOAD_CHARS = 160;
+/** A scene with more actors than this stops being readable at book width. */
+export const MAX_ACTORS = 10;
+/** More steps than this in one path reads as a log, not an explanation. */
+export const MAX_STEPS = 28;
+/** At least two actors, otherwise nothing can travel anywhere. */
+export const MIN_ACTORS = 2;
+
+export const ActorKind = z.enum([
+  "user",
+  "browser",
+  "client",
+  "mobile",
+  "server",
+  "gateway",
+  "service",
+  "function",
+  "database",
+  "cache",
+  "queue",
+  "storage",
+  "external",
+  "auth",
+  "worker",
+  "model",
+  "concept",
+]);
+export type ActorKind = z.infer<typeof ActorKind>;
+
+export const StepKind = z.enum(["request", "response", "event", "async", "internal", "error"]);
+export type StepKind = z.infer<typeof StepKind>;
+
+/** A pointer from a claim to where it comes from: a cited source or real code lines. */
+export const Ref = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("source"), sourceId: z.string() }),
+  z.object({
+    type: z.literal("code"),
+    file: z.string(),
+    startLine: z.number().int().positive(),
+    endLine: z.number().int().positive(),
+  }),
+]);
+export type Ref = z.infer<typeof Ref>;
+
+export const Actor = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  kind: ActorKind.catch("service"),
+  note: z.string().optional(),
+  refs: z.array(Ref).optional(),
+});
+export type Actor = z.infer<typeof Actor>;
+
+export const StateChange = z.object({ actor: z.string(), text: z.string() });
+export type StateChange = z.infer<typeof StateChange>;
+
+export const Step = z.object({
+  id: z.string().min(1),
+  from: z.string(),
+  to: z.string(),
+  label: z.string().min(1),
+  payload: z.string().optional(),
+  narration: z.string().min(1),
+  kind: StepKind.catch("request"),
+  state: z.array(StateChange).optional(),
+  refs: z.array(Ref).optional(),
+  /** True when nothing in the sources or code backs this step directly. */
+  inferred: z.boolean().optional(),
+});
+export type Step = z.infer<typeof Step>;
+
+/** An alternative path: the main path up to forkAfter, these steps, then main again from rejoinAt. */
+export const Branch = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  description: z.string().optional(),
+  forkAfter: z.string(),
+  rejoinAt: z.string().optional(),
+  steps: z.array(Step).min(1),
+});
+export type Branch = z.infer<typeof Branch>;
+
+export const Scene = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  caption: z.string().optional(),
+  layout: z.enum(["sequence", "flow"]).catch("sequence"),
+  actors: z.array(Actor),
+  steps: z.array(Step),
+  branches: z.array(Branch).optional(),
+});
+export type Scene = z.infer<typeof Scene>;
+
+export const CodeRef = z.object({
+  file: z.string(),
+  startLine: z.number().int().positive(),
+  endLine: z.number().int().positive(),
+});
+export type CodeRef = z.infer<typeof CodeRef>;
+
+export const Block = z.discriminatedUnion("type", [
+  z.object({ id: z.string(), type: z.literal("markdown"), md: z.string() }),
+  z.object({ id: z.string(), type: z.literal("scene"), scene: Scene }),
+  z.object({
+    id: z.string(),
+    type: z.literal("callout"),
+    tone: z.enum(["insight", "warning", "tip", "story"]).catch("insight"),
+    title: z.string().optional(),
+    md: z.string(),
+  }),
+  z.object({
+    id: z.string(),
+    type: z.literal("code"),
+    lang: z.string().default(""),
+    code: z.string(),
+    caption: z.string().optional(),
+    ref: CodeRef.optional(),
+  }),
+  z.object({
+    id: z.string(),
+    type: z.literal("quiz"),
+    question: z.string(),
+    options: z.array(z.string()).min(2),
+    answer: z.number().int().nonnegative(),
+    explanation: z.string(),
+  }),
+]);
+export type Block = z.infer<typeof Block>;
+export type BlockType = Block["type"];
+
+export const Source = z.object({
+  id: z.string(),
+  title: z.string(),
+  url: z.string().optional(),
+  publisher: z.string().optional(),
+  excerpt: z.string().optional(),
+  kind: z.enum(["web", "user", "code", "commit", "session"]).catch("web"),
+});
+export type Source = z.infer<typeof Source>;
+
+export const Term = z.object({ term: z.string(), definition: z.string() });
+export type Term = z.infer<typeof Term>;
+
+export const ChapterStatus = z.enum(["pending", "writing", "done", "error"]);
+
+export const Chapter = z.object({
+  id: z.string(),
+  title: z.string(),
+  goal: z.string().optional(),
+  summary: z.string().optional(),
+  /** The research plan for this chapter (points, scenes, files), kept so a failed chapter can be rewritten. */
+  plan: z.string().optional(),
+  status: ChapterStatus,
+  error: z.string().optional(),
+  blocks: z.array(Block),
+});
+export type Chapter = z.infer<typeof Chapter>;
+
+export const Anchor = z.object({
+  chapterId: z.string(),
+  blockId: z.string().optional(),
+  stepId: z.string().optional(),
+  quote: z.string().optional(),
+});
+export type Anchor = z.infer<typeof Anchor>;
+
+export const NoteKind = z.enum(["highlight", "note", "later", "card"]);
+export type NoteKind = z.infer<typeof NoteKind>;
+
+export const Note = z.object({
+  id: z.string(),
+  anchor: Anchor,
+  kind: NoteKind,
+  text: z.string().default(""),
+  /** Hash of the anchored block when the note was made; a different hash means the book changed under it. */
+  blockHash: z.string().optional(),
+  done: z.boolean().optional(),
+  createdAt: z.string(),
+  /** Spaced-review schedule for cards. */
+  reviewDue: z.string().optional(),
+  reviewInterval: z.number().optional(),
+});
+export type Note = z.infer<typeof Note>;
+
+export const AskAction = z.enum(["custom", "simpler", "example", "draw", "deeper", "why"]);
+export type AskAction = z.infer<typeof AskAction>;
+
+export const Thread = z.object({
+  id: z.string(),
+  parentId: z.string().nullable(),
+  anchor: Anchor,
+  question: z.string(),
+  action: AskAction,
+  status: z.enum(["thinking", "done", "error"]),
+  answer: z.array(Block),
+  followUps: z.array(z.string()).default([]),
+  error: z.string().optional(),
+  mergedAt: z.string().optional(),
+  createdAt: z.string(),
+});
+export type Thread = z.infer<typeof Thread>;
+
+export const BookMode = z.enum(["topic", "repo", "text"]);
+export type BookMode = z.infer<typeof BookMode>;
+
+export const Level = z.enum(["beginner", "intermediate", "expert"]);
+export type Level = z.infer<typeof Level>;
+
+export const BookStatus = z.enum(["researching", "writing", "ready", "error"]);
+
+export const Book = z.object({
+  id: z.string(),
+  schemaVersion: z.literal(1),
+  title: z.string(),
+  subtitle: z.string().default(""),
+  mode: BookMode,
+  prompt: z.string(),
+  level: Level,
+  knows: z.string().default(""),
+  language: z.string().default("auto"),
+  length: z.enum(["short", "standard", "deep"]).default("standard"),
+  /** Whether the model was allowed to research the web. */
+  web: z.boolean().default(true),
+  /** Text the reader pasted (text mode), kept whole for rewrites and follow-ups. */
+  material: z.string().optional(),
+  provider: z.string(),
+  repo: z.object({ root: z.string(), name: z.string(), head: z.string().optional() }).optional(),
+  status: BookStatus,
+  progress: z.array(z.object({ at: z.string(), text: z.string() })).default([]),
+  error: z.string().optional(),
+  sources: z.array(Source).default([]),
+  glossary: z.array(Term).default([]),
+  chapters: z.array(Chapter).default([]),
+  notes: z.array(Note).default([]),
+  threads: z.array(Thread).default([]),
+  costUsd: z.number().default(0),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type Book = z.infer<typeof Book>;
+
+/** What the library lists without loading every chapter. */
+export type BookSummary = Pick<
+  Book,
+  "id" | "title" | "subtitle" | "mode" | "status" | "createdAt" | "updatedAt" | "level"
+> & { chapterCount: number; sceneCount: number; noteCount: number; laterCount: number };
+
+/** Server-sent progress while a book or an answer is generated. */
+export type ProgressEvent =
+  | { type: "progress"; text: string }
+  | { type: "book"; book: Book }
+  | { type: "done" }
+  | { type: "error"; message: string };
+
+export const FlowOrigin = z.enum(["ai", "mermaid", "har", "otel", "json"]);
+export type FlowOrigin = z.infer<typeof FlowOrigin>;
+
+/** A Flow: one playable scene on its own, made from a question, a Mermaid diagram or a real trace. */
+export const Flow = z.object({
+  id: z.string(),
+  schemaVersion: z.literal(1),
+  origin: FlowOrigin,
+  prompt: z.string().default(""),
+  title: z.string(),
+  /** A short markdown introduction shown above the stage. */
+  intro: z.string().default(""),
+  status: z.enum(["working", "ready", "error"]),
+  error: z.string().optional(),
+  progress: z.array(z.object({ at: z.string(), text: z.string() })).default([]),
+  scene: Scene.optional(),
+  sources: z.array(Source).default([]),
+  level: Level.default("intermediate"),
+  language: z.string().default("auto"),
+  provider: z.string().default(""),
+  costUsd: z.number().default(0),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type Flow = z.infer<typeof Flow>;

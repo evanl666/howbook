@@ -1,0 +1,372 @@
+/** The HowBook HTTP API and the web app, served on localhost only. */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import * as url from "node:url";
+import * as hono from "hono";
+import * as honoStreaming from "hono/streaming";
+import * as z from "zod";
+import * as review from "../shared/review";
+import * as schema from "../shared/schema";
+import * as exporter from "./export";
+import * as blocks from "./pipeline/blocks";
+import * as flowPipeline from "./pipeline/flow";
+import * as generate from "./pipeline/generate";
+import * as providers from "./providers/index";
+import * as repoTools from "./repoTools";
+import * as store from "./store";
+
+/** Biggest request body: a large HAR or pasted document fits, a mistake does not take the server down. */
+export const MAX_BODY_BYTES = 25 * 1024 * 1024;
+/** Lines a code drawer may load at once. */
+export const MAX_SNIPPET_LINES = 400;
+/** A comment line keeps idle event streams open through proxies and sleeping laptops. */
+export const SSE_KEEPALIVE_MS = 20_000;
+
+const LOCAL_HOSTS = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+
+function webRoot(): string | undefined {
+  const here = path.dirname(url.fileURLToPath(import.meta.url));
+  return [path.join(here, "web"), path.join(here, "..", "web"), path.join(here, "..", "..", "dist", "web")].find((p) => fs.existsSync(path.join(p, "index.html")));
+}
+
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".woff2": "font/woff2",
+  ".json": "application/json",
+  ".ico": "image/x-icon",
+};
+
+function fail(c: hono.Context, message: string, status: 400 | 404 | 409 | 500 = 400) {
+  return c.json({ error: message }, status);
+}
+
+async function body<T>(c: hono.Context, shape: z.ZodType<T>): Promise<T> {
+  const raw: unknown = await c.req.json().catch(() => {
+    throw new HttpError("The request body is not JSON.");
+  });
+  const parsed = shape.safeParse(raw);
+  if (!parsed.success) throw new HttpError(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
+  return parsed.data;
+}
+
+class HttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: 400 | 404 | 409 = 400,
+  ) {
+    super(message);
+  }
+}
+
+function needBook(id: string): schema.Book {
+  const book = store.get(id);
+  if (!book) throw new HttpError("No such book.", 404);
+  return book;
+}
+
+function needFlow(id: string): schema.Flow {
+  const flow = store.flows.get(id);
+  if (!flow) throw new HttpError("No such flow.", 404);
+  return flow;
+}
+
+function findBlock(book: schema.Book, anchor: schema.Anchor): schema.Block | undefined {
+  return book.chapters.find((c) => c.id === anchor.chapterId)?.blocks.find((b) => b.id === anchor.blockId);
+}
+
+function download(c: hono.Context, html: string, title: string) {
+  const name = exporter.fileName(title);
+  c.header("Content-Type", "text/html; charset=utf-8");
+  c.header("Content-Disposition", `attachment; filename="howbook.html"; filename*=UTF-8''${encodeURIComponent(name)}`);
+  return c.body(html);
+}
+
+/** Streams every saved version of a document as server-sent events until the client leaves. */
+function live<T>(c: hono.Context, collection: store.Collection<T & { id: string; updatedAt: string }>, id: string, key: string) {
+  return honoStreaming.streamSSE(c, async (stream) => {
+    const first = collection.get(id);
+    if (!first) {
+      await stream.writeSSE({ event: "error", data: JSON.stringify({ message: "not found" }) });
+      return;
+    }
+    await stream.writeSSE({ data: JSON.stringify({ [key]: first }) });
+    let pending: Promise<unknown> = Promise.resolve();
+    const unsubscribe = collection.subscribe(id, (doc) => {
+      pending = pending.then(() => stream.writeSSE({ data: JSON.stringify({ [key]: doc }) })).catch(() => undefined);
+    });
+    const keepalive = setInterval(() => {
+      pending = pending.then(() => stream.write(": keepalive\n\n")).catch(() => undefined);
+    }, SSE_KEEPALIVE_MS);
+    await new Promise<void>((resolve) => stream.onAbort(resolve));
+    clearInterval(keepalive);
+    unsubscribe();
+  });
+}
+
+const NewBookBody = z.object({
+  mode: schema.BookMode,
+  prompt: z.string().default(""),
+  material: z.string().optional(),
+  repoRoot: z.string().optional(),
+  level: schema.Level.default("intermediate"),
+  knows: z.string().optional(),
+  language: z.string().optional(),
+  length: z.enum(["short", "standard", "deep"]).optional(),
+  web: z.boolean().optional(),
+  provider: z.string().optional(),
+});
+
+const NewFlowBody = z.object({
+  kind: z.enum(["ai", "mermaid", "trace", "json"]),
+  text: z.string(),
+  level: schema.Level.optional(),
+  language: z.string().optional(),
+  web: z.boolean().optional(),
+  provider: z.string().optional(),
+});
+
+const NoteBody = z.object({ anchor: schema.Anchor, kind: schema.NoteKind, text: z.string().default("") });
+const NotePatch = z.object({ text: z.string().optional(), done: z.boolean().optional(), kind: schema.NoteKind.optional(), grade: z.enum(["again", "good", "easy"]).optional() });
+
+/** Builds the app. Exported for tests, which call `app.request` directly. */
+export function createApp(): hono.Hono {
+  const app = new hono.Hono();
+
+  // A local server is still reachable from web pages the user visits: refuse other hosts and origins.
+  app.use("*", async (c, next) => {
+    const host = c.req.header("host") ?? "";
+    if (!LOCAL_HOSTS.test(host)) return c.text("HowBook only answers on localhost.", 403);
+    const origin = c.req.header("origin");
+    if (origin && c.req.method !== "GET" && !LOCAL_HOSTS.test(new URL(origin).host)) return c.text("Cross-site request refused.", 403);
+    const length = Number(c.req.header("content-length") ?? 0);
+    if (length > MAX_BODY_BYTES) return c.text("Request too large.", 413);
+    await next();
+  });
+
+  app.onError((err, c) => {
+    if (err instanceof HttpError) return fail(c, err.message, err.status);
+    return fail(c, err.message || "Something went wrong.", 500);
+  });
+
+  app.get("/api/providers", async (c) => c.json({ providers: await providers.statuses() }));
+
+  // Books
+  app.get("/api/books", (c) => c.json({ books: store.list() }));
+  app.post("/api/books", async (c) => {
+    const input = await body(c, NewBookBody);
+    if (input.mode === "repo" && input.repoRoot && !fs.existsSync(input.repoRoot)) throw new HttpError(`No folder at ${input.repoRoot}.`);
+    try {
+      return c.json({ book: await generate.createBook(input) });
+    } catch (e) {
+      throw new HttpError((e as Error).message);
+    }
+  });
+  app.get("/api/books/:id", (c) => c.json({ book: needBook(c.req.param("id")) }));
+  app.get("/api/books/:id/events", (c) => live(c, store.books, c.req.param("id"), "book"));
+  app.delete("/api/books/:id", (c) => {
+    generate.cancel(c.req.param("id"));
+    return c.json({ ok: store.remove(c.req.param("id")) });
+  });
+  app.patch("/api/books/:id", async (c) => {
+    const patch = await body(c, z.object({ title: z.string().min(1).optional(), subtitle: z.string().optional() }));
+    needBook(c.req.param("id"));
+    return c.json({ book: store.update(c.req.param("id"), (b) => ({ ...b, ...patch })) });
+  });
+  app.post("/api/books/:id/retry", async (c) => {
+    try {
+      return c.json({ book: await generate.retry(c.req.param("id")) });
+    } catch (e) {
+      throw new HttpError((e as Error).message, 409);
+    }
+  });
+  app.post("/api/books/:id/cancel", (c) => c.json({ ok: generate.cancel(c.req.param("id")) }));
+
+  app.post("/api/books/:id/ask", async (c) => {
+    const input = await body(c, z.object({ anchor: schema.Anchor, question: z.string().default(""), action: schema.AskAction.default("custom"), parentId: z.string().nullish() }));
+    needBook(c.req.param("id"));
+    try {
+      return c.json(await generate.ask(c.req.param("id"), input));
+    } catch (e) {
+      throw new HttpError((e as Error).message);
+    }
+  });
+  app.post("/api/books/:id/threads/:tid/merge", (c) => {
+    needBook(c.req.param("id"));
+    try {
+      return c.json({ book: generate.mergeThread(c.req.param("id"), c.req.param("tid")) });
+    } catch (e) {
+      throw new HttpError((e as Error).message, 409);
+    }
+  });
+  app.delete("/api/books/:id/threads/:tid", (c) => {
+    needBook(c.req.param("id"));
+    const tid = c.req.param("tid");
+    return c.json({
+      book: store.update(c.req.param("id"), (b) => {
+        // Removing a question removes the follow-ups under it too.
+        const gone = new Set([tid]);
+        let grew = true;
+        while (grew) {
+          grew = false;
+          for (const t of b.threads) if (t.parentId && gone.has(t.parentId) && !gone.has(t.id)) (gone.add(t.id), (grew = true));
+        }
+        b.threads = b.threads.filter((t) => !gone.has(t.id));
+      }),
+    });
+  });
+
+  app.post("/api/books/:id/notes", async (c) => {
+    const input = await body(c, NoteBody);
+    const book = needBook(c.req.param("id"));
+    const block = findBlock(book, input.anchor);
+    const due = input.kind === "card" ? review.schedule(0, "good") : undefined;
+    const note: schema.Note = {
+      id: blocks.newId("n"),
+      anchor: input.anchor,
+      kind: input.kind,
+      text: input.text,
+      blockHash: block ? blocks.blockHash(block) : undefined,
+      createdAt: new Date().toISOString(),
+      reviewDue: due?.due,
+      reviewInterval: due ? 0 : undefined,
+    };
+    return c.json({ note, book: store.update(book.id, (b) => void b.notes.push(note)) });
+  });
+  app.patch("/api/books/:id/notes/:nid", async (c) => {
+    const patch = await body(c, NotePatch);
+    const book = needBook(c.req.param("id"));
+    if (!book.notes.some((n) => n.id === c.req.param("nid"))) throw new HttpError("No such note.", 404);
+    return c.json({
+      book: store.update(book.id, (b) => {
+        const n = b.notes.find((x) => x.id === c.req.param("nid"))!;
+        if (patch.text !== undefined) n.text = patch.text;
+        if (patch.done !== undefined) n.done = patch.done;
+        if (patch.kind) {
+          n.kind = patch.kind;
+          if (patch.kind === "card" && !n.reviewDue) n.reviewDue = new Date().toISOString();
+        }
+        if (patch.grade) {
+          const next = review.schedule(n.reviewInterval, patch.grade);
+          n.reviewInterval = next.interval;
+          n.reviewDue = next.due;
+        }
+        // Re-saving a note confirms it against the current block.
+        const block = findBlock(b, n.anchor);
+        if (block && patch.text !== undefined) n.blockHash = blocks.blockHash(block);
+      }),
+    });
+  });
+  app.delete("/api/books/:id/notes/:nid", (c) => {
+    needBook(c.req.param("id"));
+    return c.json({ book: store.update(c.req.param("id"), (b) => void (b.notes = b.notes.filter((n) => n.id !== c.req.param("nid")))) });
+  });
+
+  app.get("/api/books/:id/file", (c) => {
+    const book = needBook(c.req.param("id"));
+    if (!book.repo) throw new HttpError("This book has no repository.");
+    const file = c.req.query("path") ?? "";
+    const start = Math.max(1, Number(c.req.query("start") ?? 1));
+    const end = Math.min(Number(c.req.query("end") ?? start + MAX_SNIPPET_LINES - 1), start + MAX_SNIPPET_LINES - 1);
+    const total = repoTools.lineCount(book.repo.root, file);
+    if (total === undefined) throw new HttpError("That file is not in the repository (any more).", 404);
+    return c.json({ file, start, end: Math.min(end, total), total, text: repoTools.readLines(book.repo.root, file, start, end) });
+  });
+
+  app.get("/api/books/:id/export", (c) => {
+    const book = needBook(c.req.param("id"));
+    return download(c, exporter.exportHtml({ kind: "book", book }), book.title);
+  });
+
+  app.get("/api/review", (c) => {
+    const nowIso = new Date().toISOString();
+    const cards: { bookId: string; bookTitle: string; note: schema.Note; chapterTitle: string; context: string }[] = [];
+    for (const s of store.list()) {
+      const book = store.get(s.id);
+      if (!book) continue;
+      for (const n of book.notes) {
+        if (n.kind !== "card" || !n.reviewDue || n.reviewDue > nowIso) continue;
+        const chapter = book.chapters.find((ch) => ch.id === n.anchor.chapterId);
+        const block = findBlock(book, n.anchor);
+        cards.push({ bookId: book.id, bookTitle: book.title, note: n, chapterTitle: chapter?.title ?? "", context: block ? generate.blockText(block, n.anchor.stepId).slice(0, 1200) : "" });
+      }
+    }
+    return c.json({ cards });
+  });
+
+  // Flows
+  app.get("/api/flows", (c) =>
+    c.json({
+      flows: store.flows.all().map((f) => ({ id: f.id, title: f.title, origin: f.origin, status: f.status, updatedAt: f.updatedAt, steps: f.scene?.steps.length ?? 0, actors: f.scene?.actors.length ?? 0 })),
+    }),
+  );
+  app.post("/api/flows", async (c) => {
+    const input = await body(c, NewFlowBody);
+    try {
+      switch (input.kind) {
+        case "ai":
+          return c.json({ flow: await flowPipeline.fromPrompt({ prompt: input.text, level: input.level, language: input.language, web: input.web, provider: input.provider }) });
+        case "mermaid":
+          return c.json({ flow: flowPipeline.fromMermaid(input.text) });
+        case "trace":
+          return c.json({ flow: flowPipeline.fromTrace(input.text) });
+        case "json":
+          return c.json({ flow: flowPipeline.fromJson(input.text) });
+      }
+    } catch (e) {
+      throw new HttpError((e as Error).message);
+    }
+  });
+  app.get("/api/flows/:id", (c) => c.json({ flow: needFlow(c.req.param("id")) }));
+  app.get("/api/flows/:id/events", (c) => live(c, store.flows, c.req.param("id"), "flow"));
+  app.delete("/api/flows/:id", (c) => c.json({ ok: store.flows.remove(c.req.param("id")) }));
+  app.patch("/api/flows/:id", async (c) => {
+    const patch = await body(c, z.object({ title: z.string().min(1).optional(), intro: z.string().optional() }));
+    needFlow(c.req.param("id"));
+    return c.json({ flow: store.flows.update(c.req.param("id"), (f) => ({ ...f, ...patch })) });
+  });
+  app.post("/api/flows/:id/narrate", async (c) => {
+    const input = await body(c, z.object({ provider: z.string().optional(), level: schema.Level.optional(), language: z.string().optional() }));
+    needFlow(c.req.param("id"));
+    try {
+      return c.json({ flow: await flowPipeline.narrate(c.req.param("id"), input) });
+    } catch (e) {
+      throw new HttpError((e as Error).message, 409);
+    }
+  });
+  app.post("/api/flows/:id/edit", async (c) => {
+    const input = await body(c, z.object({ instruction: z.string(), provider: z.string().optional() }));
+    needFlow(c.req.param("id"));
+    try {
+      return c.json({ flow: await flowPipeline.edit(c.req.param("id"), input.instruction, input.provider) });
+    } catch (e) {
+      throw new HttpError((e as Error).message, 409);
+    }
+  });
+  app.get("/api/flows/:id/export", (c) => {
+    const flow = needFlow(c.req.param("id"));
+    return download(c, exporter.exportHtml({ kind: "flow", flow }), flow.title);
+  });
+
+  app.all("/api/*", (c) => fail(c, "Unknown API route.", 404));
+
+  // The web app: static files, and index.html for every client-side route.
+  app.get("*", (c) => {
+    const root = webRoot();
+    if (!root) return c.text("The web app is not built. Run `npm run build`, or `npm run dev` while developing.", 500);
+    const rel = decodeURIComponent(new URL(c.req.url).pathname).replace(/^\/+/, "");
+    const full = path.resolve(root, rel);
+    if (rel && full.startsWith(root + path.sep) && fs.existsSync(full) && fs.statSync(full).isFile()) {
+      c.header("Content-Type", MIME[path.extname(full)] ?? "application/octet-stream");
+      if (rel.startsWith("assets/")) c.header("Cache-Control", "public, max-age=31536000, immutable");
+      return c.body(fs.readFileSync(full));
+    }
+    c.header("Content-Type", MIME[".html"]!);
+    return c.body(fs.readFileSync(path.join(root, "index.html")));
+  });
+
+  return app;
+}
