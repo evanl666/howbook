@@ -7,6 +7,7 @@ import * as honoStreaming from "hono/streaming";
 import * as z from "zod";
 import * as review from "../shared/review";
 import * as schema from "../shared/schema";
+import * as examples from "./examples";
 import * as exporter from "./export";
 import * as blocks from "./pipeline/blocks";
 import * as flowPipeline from "./pipeline/flow";
@@ -349,6 +350,16 @@ export function createApp(): hono.Hono {
   app.get("/api/flows/:id/export", (c) => {
     const flow = needFlow(c.req.param("id"));
     return download(c, exporter.exportHtml({ kind: "flow", flow }), flow.title);
+  });
+
+  // Examples
+  app.get("/api/examples", (c) => c.json({ examples: examples.list() }));
+  app.post("/api/examples/:name", (c) => {
+    try {
+      return c.json(examples.open(c.req.param("name")));
+    } catch (e) {
+      throw new HttpError((e as Error).message, 404);
+    }
   });
 
   app.all("/api/*", (c) => fail(c, "Unknown API route.", 404));

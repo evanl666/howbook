@@ -1,0 +1,859 @@
+import * as React from "react";
+import type * as schema from "../../../src/shared/schema";
+import * as api from "../lib/api";
+import * as router from "../lib/router";
+import * as toastLib from "../lib/toast";
+import { BlockView, type BlockHandlers } from "../components/Blocks";
+import { Icon } from "../components/Icon";
+import { highlight, Markdown, MdContext } from "../components/Markdown";
+import { Menu, PageHead, ProgressFeed, SourceList, useElapsed } from "./FlowPage";
+
+type Tab = "ask" | "notes";
+type CodeRef = { file: string; startLine: number; endLine: number };
+interface Pending {
+  anchor: schema.Anchor;
+  label: string;
+  parentId?: string;
+}
+
+/** Longest quote kept from a selection; enough to find it again and to show it. */
+const MAX_QUOTE_CHARS = 600;
+/** Lines of context shown around referenced code in the drawer. */
+const CODE_CONTEXT_LINES = 30;
+/** Reading pace used for the "min read" estimate. */
+const WORDS_PER_MINUTE = 220;
+
+const QUICK: { action: schema.AskAction; label: string }[] = [
+  { action: "simpler", label: "Simpler" },
+  { action: "example", label: "Example" },
+  { action: "draw", label: "Draw it" },
+  { action: "deeper", label: "Go deeper" },
+  { action: "why", label: "Why?" },
+];
+
+const NOTE_KIND: Record<schema.NoteKind, { label: string; icon: string; color: string }> = {
+  highlight: { label: "Highlight", icon: "highlighter", color: "var(--amber)" },
+  note: { label: "Note", icon: "sticky", color: "var(--accent)" },
+  later: { label: "Read later", icon: "bookmark", color: "var(--purple)" },
+  card: { label: "Card", icon: "cards", color: "var(--green)" },
+};
+
+const MODE_LABEL: Record<schema.BookMode, string> = { topic: "From a topic", text: "From your text", repo: "From code" };
+const LEVEL_LABEL: Record<schema.Level, string> = { beginner: "For beginners", intermediate: "Some background", expert: "Expert" };
+
+async function sha1Short(text: string): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("")
+    .slice(0, 12);
+}
+
+/** Same hash as the server's `blockHash`: the block without its id. */
+async function blockHash(block: schema.Block): Promise<string> {
+  const { id: _id, ...rest } = block;
+  return sha1Short(JSON.stringify(rest));
+}
+
+function findBlock(book: schema.Book, anchor: schema.Anchor): schema.Block | undefined {
+  return book.chapters.find((c) => c.id === anchor.chapterId)?.blocks.find((b) => b.id === anchor.blockId);
+}
+
+function wordCount(book: schema.Book): number {
+  let n = 0;
+  for (const c of book.chapters)
+    for (const b of c.blocks) {
+      if (b.type === "markdown" || b.type === "callout") n += b.md.split(/\s+/).length;
+      if (b.type === "scene") n += b.scene.steps.reduce((a, s) => a + s.narration.split(/\s+/).length, 0);
+    }
+  return n;
+}
+
+function scrollToBlock(anchor: schema.Anchor): void {
+  const el = document.querySelector(anchor.blockId ? `[data-block-id="${anchor.blockId}"]` : `[data-chapter-id="${anchor.chapterId}"]`);
+  if (!el) return;
+  el.scrollIntoView({ behavior: "smooth", block: "center" });
+  el.classList.remove("flash");
+  void (el as HTMLElement).offsetWidth;
+  el.classList.add("flash");
+}
+
+/** Finds `quote` in the text under `root` and returns a DOM range over it. */
+function rangeFor(root: Element, quote: string): Range | null {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes: Text[] = [];
+  let all = "";
+  while (walker.nextNode()) {
+    const n = walker.currentNode as Text;
+    nodes.push(n);
+    all += n.data;
+  }
+  const norm = (s: string) => s.replace(/\s+/g, " ");
+  // Compare with collapsed whitespace, then map back to raw offsets.
+  const map: number[] = [];
+  let flat = "";
+  for (let i = 0; i < all.length; i++) {
+    const ch = /\s/.test(all[i]!) ? " " : all[i]!;
+    if (ch === " " && flat.endsWith(" ")) continue;
+    flat += ch;
+    map.push(i);
+  }
+  const q = norm(quote).trim();
+  let at = flat.indexOf(q);
+  let len = q.length;
+  if (at < 0 && q.length > 40) {
+    at = flat.indexOf(q.slice(0, 40));
+    len = 40;
+  }
+  if (at < 0) return null;
+  const start = map[at]!;
+  const end = (map[at + len - 1] ?? start) + 1;
+  const range = document.createRange();
+  let offset = 0;
+  let startSet = false;
+  for (const n of nodes) {
+    const next = offset + n.data.length;
+    if (!startSet && start < next) {
+      range.setStart(n, start - offset);
+      startSet = true;
+    }
+    if (startSet && end <= next) {
+      range.setEnd(n, end - offset);
+      return range;
+    }
+    offset = next;
+  }
+  return null;
+}
+
+export function BookPage({ id }: { id: string }) {
+  const toast = toastLib.useToast();
+  const { doc: book, error, set } = api.useLive<schema.Book>("book", id);
+  const [tab, setTab] = React.useState<Tab>("ask");
+  const [marginOpen, setMarginOpen] = React.useState(true);
+  const [pending, setPending] = React.useState<Pending | null>(null);
+  const [drawer, setDrawer] = React.useState<CodeRef | null>(null);
+  const [sel, setSel] = React.useState<{ x: number; y: number; anchor: schema.Anchor } | null>(null);
+  const [hashes, setHashes] = React.useState<Map<string, string>>(new Map());
+  const [focusNote, setFocusNote] = React.useState<string | null>(null);
+  const [activeChapter, setActiveChapter] = React.useState("");
+  const readerRef = React.useRef<HTMLDivElement>(null);
+
+  const md = React.useMemo(() => ({ sources: book?.sources ?? [], glossary: book?.glossary ?? [] }), [book?.sources, book?.glossary]);
+
+  // Hashes of every block, to tell when a note's text changed under it.
+  React.useEffect(() => {
+    if (!book) return;
+    let live = true;
+    void (async () => {
+      const m = new Map<string, string>();
+      for (const c of book.chapters) for (const b of c.blocks) m.set(b.id, await blockHash(b));
+      if (live) setHashes(m);
+    })();
+    return () => {
+      live = false;
+    };
+  }, [book?.chapters]);
+
+  // Paint highlights over the text with the CSS Custom Highlight API (no DOM changes).
+  React.useEffect(() => {
+    if (!book || !("highlights" in CSS)) return;
+    const timer = setTimeout(() => {
+      const mark: Range[] = [];
+      const later: Range[] = [];
+      for (const n of book.notes) {
+        if (!n.anchor.quote || !n.anchor.blockId) continue;
+        const el = document.querySelector(`[data-block-id="${n.anchor.blockId}"] .block-body`);
+        const r = el && rangeFor(el, n.anchor.quote);
+        if (r) (n.kind === "later" ? later : mark).push(r);
+      }
+      CSS.highlights.set("hb-mark", new Highlight(...mark));
+      CSS.highlights.set("hb-later", new Highlight(...later));
+    }, 50);
+    return () => clearTimeout(timer);
+  }, [book?.notes, book?.chapters]);
+  React.useEffect(
+    () => () => {
+      if ("highlights" in CSS) {
+        CSS.highlights.delete("hb-mark");
+        CSS.highlights.delete("hb-later");
+      }
+    },
+    [],
+  );
+
+  // Which chapter is on screen, for the contents.
+  React.useEffect(() => {
+    const main = document.getElementById("main");
+    if (!main || !book) return;
+    const h = () => {
+      let current = "";
+      for (const el of document.querySelectorAll<HTMLElement>("[data-chapter-id]")) {
+        if (el.getBoundingClientRect().top < 160) current = el.dataset.chapterId!;
+      }
+      setActiveChapter(current);
+      setSel(null);
+    };
+    main.addEventListener("scroll", h, { passive: true });
+    return () => main.removeEventListener("scroll", h);
+  }, [book?.chapters.length]);
+
+  const onMouseUp = () => {
+    setTimeout(() => {
+      const s = window.getSelection();
+      if (!s || s.isCollapsed || !s.rangeCount) return setSel(null);
+      const text = s.toString().trim();
+      if (!text) return setSel(null);
+      const range = s.getRangeAt(0);
+      const node = range.commonAncestorContainer;
+      const el = (node.nodeType === 1 ? (node as Element) : node.parentElement)?.closest("[data-block-id]");
+      const chapter = el?.closest("[data-chapter-id]") as HTMLElement | null;
+      if (!el || !chapter || !readerRef.current?.contains(el)) return setSel(null);
+      const rect = range.getBoundingClientRect();
+      setSel({
+        x: rect.left + rect.width / 2,
+        y: rect.top,
+        anchor: { chapterId: chapter.dataset.chapterId!, blockId: (el as HTMLElement).dataset.blockId, quote: text.slice(0, MAX_QUOTE_CHARS) },
+      });
+    });
+  };
+
+  const addNote = async (anchor: schema.Anchor, kind: schema.NoteKind, text = "") => {
+    try {
+      const res = await api.post<{ note: schema.Note; book: schema.Book }>(`/api/books/${id}/notes`, { anchor, kind, text });
+      set(res.book);
+      window.getSelection()?.removeAllRanges();
+      setSel(null);
+      if (kind === "note" || kind === "card") {
+        setTab("notes");
+        setMarginOpen(true);
+        setFocusNote(res.note.id);
+      } else toast(kind === "later" ? "Saved for later." : "Highlighted.");
+      if (kind === "card") toast("Card made. It shows up in Review.");
+    } catch (e) {
+      toast((e as Error).message);
+    }
+  };
+
+  const startAsk = (anchor: schema.Anchor, label: string, parentId?: string) => {
+    setPending({ anchor, label, parentId });
+    setTab("ask");
+    setMarginOpen(true);
+    setSel(null);
+  };
+
+  const ask = async (p: Pending, question: string, action: schema.AskAction) => {
+    try {
+      const res = await api.post<{ book: schema.Book; threadId: string }>(`/api/books/${id}/ask`, { anchor: p.anchor, question, action, parentId: p.parentId ?? null });
+      set(res.book);
+      setPending(null);
+    } catch (e) {
+      toast((e as Error).message);
+    }
+  };
+
+  if (error) return <div className="flow-page"><div className="error-line" style={{ marginTop: 40 }}>{error}</div></div>;
+  if (!book) return <div className="working-box"><div className="spinner" /></div>;
+
+  const handlersFor = (chapterId: string): BlockHandlers => ({
+    onAskStep: (block, step) => startAsk({ chapterId, blockId: block.id, stepId: step.id, quote: step.label }, `Step: ${step.label}`),
+    onOpenCode: book.repo ? setDrawer : undefined,
+    onToast: toast,
+  });
+
+  const scenes = book.chapters.reduce((a, c) => a + c.blocks.filter((b) => b.type === "scene").length, 0);
+  const minutes = Math.max(1, Math.round(wordCount(book) / WORDS_PER_MINUTE));
+  const writing = book.status === "researching" || book.status === "writing";
+  const doneCount = book.chapters.filter((c) => c.status === "done").length;
+  const notesByBlock = new Map<string, number>();
+  for (const n of book.notes) if (n.anchor.blockId) notesByBlock.set(n.anchor.blockId, (notesByBlock.get(n.anchor.blockId) ?? 0) + 1);
+  const threadsByBlock = new Map<string, number>();
+  for (const t of book.threads) if (t.anchor.blockId && !t.parentId) threadsByBlock.set(t.anchor.blockId, (threadsByBlock.get(t.anchor.blockId) ?? 0) + 1);
+
+  return (
+    <MdContext.Provider value={md}>
+      <div className={`book${marginOpen ? "" : " no-margin"}`}>
+        <aside className="toc" aria-label="Contents">
+          <button className="text back" onClick={() => router.navigate("/")}>
+            <Icon name="back" size={14} />
+            Library
+          </button>
+          <div className="book-title">{book.title}</div>
+          {book.subtitle && <div className="book-sub">{book.subtitle}</div>}
+          <div className="list" style={{ padding: 0 }}>
+            {book.chapters.map((c, i) => (
+              <button key={c.id} className={`item${activeChapter === c.id ? " selected" : ""}`} onClick={() => scrollToBlock({ chapterId: c.id })}>
+                <span className="n">{i + 1}</span>
+                <span className="label">{c.title}</span>
+                {c.status !== "done" && <span className={`dot ${c.status === "writing" ? "working" : c.status === "error" ? "failed" : "pending"}`} />}
+              </button>
+            ))}
+            {book.glossary.length > 0 && (
+              <button className="item" onClick={() => document.getElementById("glossary")?.scrollIntoView({ behavior: "smooth" })}>
+                <span className="n" />
+                <span className="label muted">Glossary</span>
+              </button>
+            )}
+            {book.sources.length > 0 && (
+              <button className="item" onClick={() => document.getElementById("sources")?.scrollIntoView({ behavior: "smooth" })}>
+                <span className="n" />
+                <span className="label muted">Sources</span>
+              </button>
+            )}
+          </div>
+        </aside>
+
+        <div className="reader-wrap" style={{ minWidth: 0 }}>
+          <PageHead crumb="Books" title={book.title}>
+            <button className="text" onClick={() => (window.location.href = `/api/books/${id}/export`)} title="One HTML file with every diagram, playable anywhere">
+              <Icon name="download" />
+              HTML
+            </button>
+            <Menu icon="list">
+              {(close) => (
+                <>
+                  {(book.status === "error" || book.chapters.some((c) => c.status === "error")) && (
+                    <button onClick={() => (close(), void api.post(`/api/books/${id}/retry`).catch((e: Error) => toast(e.message)))}>
+                      <Icon name="retry" />
+                      Retry what failed
+                    </button>
+                  )}
+                  {writing && (
+                    <button onClick={() => (close(), void api.post(`/api/books/${id}/cancel`))}>
+                      <Icon name="stop" />
+                      Stop writing
+                    </button>
+                  )}
+                  <button
+                    style={{ color: "var(--red)" }}
+                    onClick={async () => {
+                      close();
+                      if (!confirm("Delete this book, with its notes and questions?")) return;
+                      await api.del(`/api/books/${id}`);
+                      api.libraryChanged();
+                      router.navigate("/");
+                    }}
+                  >
+                    <Icon name="trash" />
+                    Delete
+                  </button>
+                </>
+              )}
+            </Menu>
+            <button className={`icon${marginOpen ? " on" : ""}`} onClick={() => setMarginOpen((x) => !x)} title="Questions and notes" aria-label="Toggle questions and notes">
+              <Icon name="panel" />
+            </button>
+          </PageHead>
+
+          <div className="reader" ref={readerRef} onMouseUp={onMouseUp}>
+            <div className="reader-col">
+              <header className="book-cover">
+                <div className="kicker">
+                  <span className="chip">{book.repo ? `From ${book.repo.name}` : MODE_LABEL[book.mode]}</span>
+                  <span>{LEVEL_LABEL[book.level]}</span>
+                  {book.chapters.length > 0 && <span>· {book.chapters.length} chapters</span>}
+                  {scenes > 0 && <span>· {scenes} diagrams</span>}
+                  {doneCount > 0 && <span>· {minutes} min read</span>}
+                </div>
+                <h1>{book.title}</h1>
+                {book.subtitle && <p className="subtitle">{book.subtitle}</p>}
+                {writing && book.chapters.length > 0 && <WritingLine book={book} />}
+              </header>
+
+              {book.status === "error" && (
+                <div className="error-line" style={{ marginTop: 16 }}>
+                  <Icon name="x" />
+                  <span style={{ flex: 1 }}>{book.error ?? "Something went wrong."}</span>
+                  <button className="secondary" onClick={() => void api.post(`/api/books/${id}/retry`).catch((e: Error) => toast(e.message))}>
+                    Retry
+                  </button>
+                </div>
+              )}
+              {book.status === "researching" && <ProgressFeed lines={book.progress} since={book.createdAt} running />}
+
+              {book.chapters.map((c, i) => (
+                <section key={c.id} className="chapter" data-chapter-id={c.id} id={`ch-${c.id}`}>
+                  <h2>
+                    <span className="n">{i + 1}</span>
+                    {c.title}
+                  </h2>
+                  {c.goal && <p className="goal">{c.goal}</p>}
+                  {c.status === "pending" && (
+                    <div className="chapter-wait">
+                      <span className="dot pending" />
+                      Waiting to be written.
+                    </div>
+                  )}
+                  {c.status === "writing" && (
+                    <div className="chapter-wait">
+                      <span className="spinner" />
+                      Writing this chapter…
+                    </div>
+                  )}
+                  {c.status === "error" && (
+                    <div className="error-line">
+                      <Icon name="x" />
+                      <span style={{ flex: 1 }}>{c.error ?? "This chapter could not be written."}</span>
+                      <button className="secondary" onClick={() => void api.post(`/api/books/${id}/retry`).catch((e: Error) => toast(e.message))}>
+                        Retry
+                      </button>
+                    </div>
+                  )}
+                  {c.blocks.map((b) => (
+                    <div key={b.id} className="block" data-block-id={b.id}>
+                      <div className="block-gutter">
+                        <button className="icon" title="Ask about this" aria-label="Ask about this" onClick={() => startAsk({ chapterId: c.id, blockId: b.id }, blockLabel(b))}>
+                          <Icon name="message" />
+                        </button>
+                        <button className="icon" title="Add a note" aria-label="Add a note" onClick={() => void addNote({ chapterId: c.id, blockId: b.id }, "note")}>
+                          <Icon name="sticky" />
+                        </button>
+                      </div>
+                      {(notesByBlock.get(b.id) || threadsByBlock.get(b.id)) && (
+                        <div className="block-marks">
+                          {threadsByBlock.get(b.id) ? (
+                            <button className="ask" title="Questions here" onClick={() => (setTab("ask"), setMarginOpen(true))}>
+                              {threadsByBlock.get(b.id)}
+                            </button>
+                          ) : null}
+                          {notesByBlock.get(b.id) ? (
+                            <button title="Notes here" onClick={() => (setTab("notes"), setMarginOpen(true))}>
+                              {notesByBlock.get(b.id)}
+                            </button>
+                          ) : null}
+                        </div>
+                      )}
+                      <div className="block-body">
+                        <BlockView block={b} handlers={handlersFor(c.id)} />
+                      </div>
+                    </div>
+                  ))}
+                </section>
+              ))}
+
+              {book.glossary.length > 0 && (
+                <section className="chapter" id="glossary">
+                  <h2>Glossary</h2>
+                  <dl className="prose glossary">
+                    {book.glossary.map((t) => (
+                      <React.Fragment key={t.term}>
+                        <dt>
+                          <b>{t.term}</b>
+                        </dt>
+                        <dd style={{ margin: "0 0 10px" }}>{t.definition}</dd>
+                      </React.Fragment>
+                    ))}
+                  </dl>
+                </section>
+              )}
+              <SourceList sources={book.sources} />
+            </div>
+          </div>
+        </div>
+
+        {marginOpen && (
+          <aside className="margin" aria-label="Questions and notes">
+            <div className="margin-head">
+              <div className="switch small">
+                <button className={tab === "ask" ? "on" : ""} onClick={() => setTab("ask")}>
+                  Questions{book.threads.length ? ` · ${book.threads.filter((t) => !t.parentId).length}` : ""}
+                </button>
+                <button className={tab === "notes" ? "on" : ""} onClick={() => setTab("notes")}>
+                  Notes{book.notes.length ? ` · ${book.notes.length}` : ""}
+                </button>
+              </div>
+              <span className="spacer" />
+              <button className="icon" onClick={() => setMarginOpen(false)} aria-label="Close panel">
+                <Icon name="x" />
+              </button>
+            </div>
+            <div className="margin-body">
+              {tab === "ask" ? (
+                <AskPanel book={book} pending={pending} onCancel={() => setPending(null)} onAsk={ask} onFollow={startAsk} set={set} handlersFor={handlersFor} />
+              ) : (
+                <NotesPanel book={book} hashes={hashes} set={set} focusNote={focusNote} onFocused={() => setFocusNote(null)} />
+              )}
+            </div>
+          </aside>
+        )}
+      </div>
+
+      {sel && (
+        <div className="sel-bar" style={{ left: sel.x, top: sel.y }} onMouseDown={(e) => e.preventDefault()}>
+          <button onClick={() => void addNote(sel.anchor, "highlight")}>
+            <Icon name="highlighter" size={14} />
+            Highlight
+          </button>
+          <button onClick={() => void addNote(sel.anchor, "note")}>
+            <Icon name="sticky" size={14} />
+            Note
+          </button>
+          <button onClick={() => startAsk(sel.anchor, sel.anchor.quote ?? "")}>
+            <Icon name="message" size={14} />
+            Ask
+          </button>
+          <button onClick={() => void addNote(sel.anchor, "later")} title="Mark to come back to">
+            <Icon name="bookmark" size={14} />
+            Later
+          </button>
+          <button onClick={() => void addNote(sel.anchor, "card")} title="Make a review card">
+            <Icon name="cards" size={14} />
+            Card
+          </button>
+        </div>
+      )}
+      {drawer && book.repo && <CodeDrawer bookId={id} target={drawer} onClose={() => setDrawer(null)} />}
+    </MdContext.Provider>
+  );
+}
+
+function WritingLine({ book }: { book: schema.Book }) {
+  const elapsed = useElapsed(book.createdAt, true);
+  const done = book.chapters.filter((c) => c.status === "done").length;
+  const last = book.progress[book.progress.length - 1]?.text;
+  return (
+    <div className="row small muted" style={{ marginTop: 14 }}>
+      <span className="spinner" style={{ width: 14, height: 14 }} />
+      <span>
+        {done} of {book.chapters.length} chapters ready · {elapsed}
+      </span>
+      {last && <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>· {last}</span>}
+    </div>
+  );
+}
+
+function blockLabel(b: schema.Block): string {
+  switch (b.type) {
+    case "markdown":
+      return b.md.replace(/[#*_`>]/g, "").slice(0, 140);
+    case "scene":
+      return `Diagram: ${b.scene.title}`;
+    case "callout":
+      return b.title ?? b.md.slice(0, 140);
+    case "code":
+      return b.ref ? `${b.ref.file}:${b.ref.startLine}` : "Code";
+    case "quiz":
+      return b.question;
+  }
+}
+
+function anchorLabel(book: schema.Book, anchor: schema.Anchor): string {
+  if (anchor.quote) return anchor.quote;
+  const b = findBlock(book, anchor);
+  if (!b) return book.chapters.find((c) => c.id === anchor.chapterId)?.title ?? "";
+  if (anchor.stepId && b.type === "scene") {
+    const step = [...b.scene.steps, ...(b.scene.branches ?? []).flatMap((x) => x.steps)].find((s) => s.id === anchor.stepId);
+    if (step) return `Step: ${step.label}`;
+  }
+  return blockLabel(b);
+}
+
+function AskBox({ label, onCancel, onAsk, placeholder }: { label: string; onCancel: () => void; onAsk: (q: string, a: schema.AskAction) => Promise<void>; placeholder?: string }) {
+  const [q, setQ] = React.useState("");
+  const [sending, setSending] = React.useState(false);
+  const send = async (action: schema.AskAction, text = q) => {
+    if (action === "custom" && !text.trim()) return;
+    setSending(true);
+    await onAsk(text, action);
+    setSending(false);
+  };
+  return (
+    <div className="ask-box">
+      {label && <div className="anchor-quote">{label}</div>}
+      <textarea
+        autoFocus
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+        placeholder={placeholder ?? "What don't you get? Ask anything."}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            void send("custom");
+          }
+          if (e.key === "Escape") onCancel();
+        }}
+        disabled={sending}
+      />
+      <div className="row" style={{ gap: 4 }}>
+        <div className="quick">
+          {QUICK.map((x) => (
+            <button key={x.action} onClick={() => void send(x.action, "")} disabled={sending}>
+              {x.label}
+            </button>
+          ))}
+        </div>
+        <span className="spacer" />
+        <button className="icon" onClick={onCancel} aria-label="Cancel">
+          <Icon name="x" />
+        </button>
+        <button className="send" style={{ width: 28, height: 28, padding: 0 }} onClick={() => void send("custom")} disabled={sending || !q.trim()} aria-label="Ask">
+          {sending ? <span className="spinner" style={{ width: 12, height: 12, borderTopColor: "var(--bg)" }} /> : <Icon name="send" />}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function AskPanel(props: {
+  book: schema.Book;
+  pending: Pending | null;
+  onCancel: () => void;
+  onAsk: (p: Pending, q: string, a: schema.AskAction) => Promise<void>;
+  onFollow: (anchor: schema.Anchor, label: string, parentId?: string) => void;
+  set: (b: schema.Book) => void;
+  handlersFor: (chapterId: string) => BlockHandlers;
+}) {
+  const { book, pending } = props;
+  const roots = book.threads.filter((t) => !t.parentId).reverse();
+  return (
+    <>
+      {pending && !pending.parentId && <AskBox label={pending.label} onCancel={props.onCancel} onAsk={(q, a) => props.onAsk(pending, q, a)} />}
+      {!pending && roots.length === 0 && (
+        <div className="margin-empty">
+          <b>Stuck on something?</b>
+          <br />
+          Select any sentence and press <b>Ask</b>, or press <b>Ask</b> under a diagram step. Answers can come with their own diagrams, and you can keep asking.
+        </div>
+      )}
+      {roots.map((t) => (
+        <ThreadView key={t.id} thread={t} {...props} />
+      ))}
+    </>
+  );
+}
+
+function ThreadView(props: {
+  thread: schema.Thread;
+  book: schema.Book;
+  pending: Pending | null;
+  onCancel: () => void;
+  onAsk: (p: Pending, q: string, a: schema.AskAction) => Promise<void>;
+  onFollow: (anchor: schema.Anchor, label: string, parentId?: string) => void;
+  set: (b: schema.Book) => void;
+  handlersFor: (chapterId: string) => BlockHandlers;
+}) {
+  const toast = toastLib.useToast();
+  const { thread: t, book } = props;
+  const children = book.threads.filter((x) => x.parentId === t.id);
+  const isRoot = !t.parentId;
+  const merge = async () => {
+    try {
+      const res = await api.post<{ book: schema.Book }>(`/api/books/${book.id}/threads/${t.id}/merge`);
+      props.set(res.book);
+      toast("Added to the book, right after the part you asked about.");
+      setTimeout(() => scrollToBlock(t.anchor), 100);
+    } catch (e) {
+      toast((e as Error).message);
+    }
+  };
+  const remove = async () => {
+    const res = await api.del<{ book: schema.Book }>(`/api/books/${book.id}/threads/${t.id}`);
+    props.set(res.book);
+  };
+  const body = (
+    <div className={`thread${t.mergedAt ? " merged" : ""}`}>
+      {isRoot && (
+        <div className="anchor-quote jump" onClick={() => scrollToBlock(t.anchor)} title="Show in the book">
+          {anchorLabel(book, t.anchor)}
+        </div>
+      )}
+      <div className="q">{t.question}</div>
+      <div className="a">
+        {t.status === "thinking" && (
+          <div className="row small muted">
+            <span className="spinner" style={{ width: 14, height: 14 }} />
+            Thinking… answers with a diagram take a minute.
+          </div>
+        )}
+        {t.status === "error" && <div className="error-line small">{t.error ?? "No answer this time."}</div>}
+        {t.status === "done" && t.answer.map((b) => <BlockView key={b.id} block={b} compact handlers={props.handlersFor(t.anchor.chapterId)} />)}
+      </div>
+      {t.status !== "thinking" && (
+        <div className="acts">
+          <button className="text" onClick={() => props.onFollow(t.anchor, "", t.id)}>
+            <Icon name="message" size={14} />
+            Follow up
+          </button>
+          {isRoot && t.status === "done" && !t.mergedAt && (
+            <button className="text" onClick={() => void merge()} title="Put this answer into the chapter, right after what you asked about">
+              <Icon name="plus" size={14} />
+              Add to book
+            </button>
+          )}
+          <span className="spacer" />
+          <button className="icon" onClick={() => void remove()} aria-label="Delete question" title="Delete">
+            <Icon name="trash" />
+          </button>
+        </div>
+      )}
+      {(children.length > 0 || props.pending?.parentId === t.id) && (
+        <div className="follow">
+          {children.map((c) => (
+            <ThreadView key={c.id} {...props} thread={c} />
+          ))}
+          {props.pending?.parentId === t.id && <AskBox label="" placeholder="Ask a follow-up…" onCancel={props.onCancel} onAsk={(q, a) => props.onAsk(props.pending!, q, a)} />}
+        </div>
+      )}
+    </div>
+  );
+  return isRoot ? <div className="card">{body}</div> : body;
+}
+
+function NotesPanel({ book, hashes, set, focusNote, onFocused }: { book: schema.Book; hashes: Map<string, string>; set: (b: schema.Book) => void; focusNote: string | null; onFocused: () => void }) {
+  const [filter, setFilter] = React.useState<schema.NoteKind | "all">("all");
+  const order = new Map<string, number>();
+  let k = 0;
+  for (const c of book.chapters) {
+    order.set(c.id, k++);
+    for (const b of c.blocks) order.set(b.id, k++);
+  }
+  const notes = book.notes
+    .filter((n) => filter === "all" || n.kind === filter)
+    .sort((a, b) => (order.get(a.anchor.blockId ?? a.anchor.chapterId) ?? 0) - (order.get(b.anchor.blockId ?? b.anchor.chapterId) ?? 0));
+  const counts = (kind: schema.NoteKind) => book.notes.filter((n) => n.kind === kind).length;
+  if (!book.notes.length)
+    return (
+      <div className="margin-empty">
+        <b>Make it yours.</b>
+        <br />
+        Select text to <b>highlight</b> it, write a <b>note</b>, mark it to read <b>later</b>, or turn it into a <b>card</b> you review in a few days so it sticks.
+      </div>
+    );
+  return (
+    <>
+      <div className="filters">
+        <div className="switch small">
+          <button className={filter === "all" ? "on" : ""} onClick={() => setFilter("all")}>
+            All
+          </button>
+          {(Object.keys(NOTE_KIND) as schema.NoteKind[]).map((kind) =>
+            counts(kind) ? (
+              <button key={kind} className={filter === kind ? "on" : ""} onClick={() => setFilter(kind)}>
+                {NOTE_KIND[kind].label} {counts(kind)}
+              </button>
+            ) : null,
+          )}
+        </div>
+      </div>
+      {notes.map((n) => (
+        <NoteCard key={n.id} note={n} book={book} stale={!!n.blockHash && !!n.anchor.blockId && hashes.has(n.anchor.blockId) && hashes.get(n.anchor.blockId) !== n.blockHash} set={set} focus={focusNote === n.id} onFocused={onFocused} />
+      ))}
+    </>
+  );
+}
+
+function NoteCard({ note, book, stale, set, focus, onFocused }: { note: schema.Note; book: schema.Book; stale: boolean; set: (b: schema.Book) => void; focus: boolean; onFocused: () => void }) {
+  const [text, setText] = React.useState(note.text);
+  const ref = React.useRef<HTMLTextAreaElement>(null);
+  const kind = NOTE_KIND[note.kind];
+  React.useEffect(() => setText(note.text), [note.text]);
+  React.useEffect(() => {
+    if (focus) {
+      ref.current?.focus();
+      ref.current?.scrollIntoView({ block: "nearest" });
+      onFocused();
+    }
+  }, [focus, onFocused]);
+  const save = async (patch: Record<string, unknown>) => {
+    const res = await api.patch<{ book: schema.Book }>(`/api/books/${book.id}/notes/${note.id}`, patch);
+    set(res.book);
+  };
+  const due = note.reviewDue ? Math.round((Date.parse(note.reviewDue) - Date.now()) / 86_400_000) : null;
+  return (
+    <div className={`card note-card${note.done ? " done" : ""}`}>
+      <div className="kind">
+        <Icon name={kind.icon} size={13} />
+        <span style={{ color: kind.color }}>{kind.label}</span>
+        {note.kind === "card" && due !== null && <span className="muted">· {due <= 0 ? "due now" : `review in ${due}d`}</span>}
+        <span className="spacer" />
+        {note.kind === "later" && (
+          <label className="opt" title="Done">
+            <input type="checkbox" checked={!!note.done} onChange={(e) => void save({ done: e.target.checked })} />
+            done
+          </label>
+        )}
+        <button className="icon" style={{ width: 24, height: 24, minHeight: 24 }} aria-label="Delete note" onClick={async () => set((await api.del<{ book: schema.Book }>(`/api/books/${book.id}/notes/${note.id}`)).book)}>
+          <Icon name="trash" size={14} />
+        </button>
+      </div>
+      <div className="anchor-quote jump" onClick={() => scrollToBlock(note.anchor)}>
+        {anchorLabel(book, note.anchor)}
+      </div>
+      {note.kind !== "highlight" || text ? (
+        <textarea
+          ref={ref}
+          value={text}
+          rows={Math.min(8, Math.max(1, Math.ceil(text.length / 38)))}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={() => text !== note.text && void save({ text })}
+          placeholder={note.kind === "card" ? "Question to ask yourself later…" : "Write a note…"}
+        />
+      ) : null}
+      {stale && (
+        <div className="stale">
+          <Icon name="refresh" size={12} />
+          The book changed here since you wrote this.
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CodeDrawer({ bookId, target, onClose }: { bookId: string; target: CodeRef; onClose: () => void }) {
+  const start = Math.max(1, target.startLine - CODE_CONTEXT_LINES);
+  const end = target.endLine + CODE_CONTEXT_LINES;
+  const { data, error } = api.useFetch<{ file: string; start: number; end: number; total: number; text: string }>(
+    `/api/books/${bookId}/file?path=${encodeURIComponent(target.file)}&start=${start}&end=${end}`,
+  );
+  const hlRef = React.useRef<HTMLSpanElement>(null);
+  React.useEffect(() => {
+    hlRef.current?.scrollIntoView({ block: "center" });
+  }, [data]);
+  React.useEffect(() => {
+    const h = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [onClose]);
+  const ext = target.file.split(".").pop() ?? "";
+  const html = data ? highlight(data.text, ext) : "";
+  return (
+    <>
+      <div className="drawer-back" onClick={onClose} />
+      <div className="drawer" role="dialog" aria-label={target.file}>
+        <div className="drawer-head">
+          <Icon name="file" size={14} />
+          <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis" }}>
+            {target.file}
+            <span className="muted">
+              :{target.startLine}–{target.endLine}
+            </span>
+          </span>
+          <button className="icon" onClick={onClose} aria-label="Close">
+            <Icon name="x" />
+          </button>
+        </div>
+        <div className="drawer-body">
+          {error && <div className="error-line" style={{ margin: 16 }}>{error}</div>}
+          {data && (
+            <pre className="code-block" style={{ border: 0, margin: 0, background: "none" }}>
+              <code>
+                {html.split("\n").map((l, i) => {
+                  const n = data.start + i;
+                  const on = n >= target.startLine && n <= target.endLine;
+                  return (
+                    <span key={i} className={`line${on ? " hl" : ""}`} ref={n === target.startLine ? hlRef : undefined}>
+                      <span className="ln">{n}</span>
+                      <span dangerouslySetInnerHTML={{ __html: l || " " }} />
+                    </span>
+                  );
+                })}
+              </code>
+            </pre>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+
+export { Markdown };
