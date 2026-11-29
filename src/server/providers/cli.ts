@@ -1,5 +1,5 @@
 /**
- * Runs a signed-in local CLI (Claude Code or Codex) as the model, so people who
+ * Runs a signed-in local CLI (Claude Code, Codex or GitHub Copilot CLI) as the model, so people who
  * already use one need no API key.
  */
 import * as childProcess from "node:child_process";
@@ -233,6 +233,153 @@ export class CodexCliProvider implements types.Provider {
       return { text: fs.readFileSync(outFile, "utf8"), costUsd: 0 };
     } finally {
       fs.rmSync(outDir, { recursive: true, force: true });
+    }
+  }
+}
+
+/**
+ * Longest prompt passed as a command-line argument. Linux caps one argument at
+ * 128 KiB; past this the prompt goes in a file the model reads with `view`.
+ */
+export const COPILOT_ARG_PROMPT_BYTES = 100_000;
+/** Name given to HowBook's own Copilot runs, so the session picker can leave them out. */
+export const COPILOT_RUN_NAME = "HowBook model call";
+
+/** Turns a Copilot CLI tool call into an activity line, or undefined for tools not worth showing. */
+export function copilotActivity(name: string, args: Record<string, unknown>): string | undefined {
+  const s = (key: string) => (typeof args[key] === "string" ? (args[key] as string) : "");
+  switch (name) {
+    case "web_search":
+      return `Searching: ${shorten(s("query"))}`;
+    case "web_fetch":
+      return `Reading ${shorten(s("url"))}`;
+    case "view":
+      return `Reading ${shorten(path.basename(s("path")))}`;
+    case "grep":
+      return `Searching code for ${shorten(s("pattern"))}`;
+    case "glob":
+      return `Listing ${shorten(s("pattern"))}`;
+    default:
+      return undefined;
+  }
+}
+
+/** What a Copilot CLI JSONL run produced: the final answer, the session it made, and any error. */
+export interface CopilotRun {
+  text?: string;
+  sessionId?: string;
+  error?: string;
+}
+
+/**
+ * Folds Copilot CLI `--output-format json` events into the run's outcome. The
+ * answer is the last assistant message marked final_answer, else the last
+ * assistant message that asked for no tools.
+ */
+export function copilotOutcome(events: Array<Record<string, unknown>>): CopilotRun {
+  const out: CopilotRun = {};
+  let fallback: string | undefined;
+  for (const e of events) {
+    const data = (e.data ?? {}) as Record<string, unknown>;
+    if (e.type === "assistant.message" && typeof data.content === "string" && data.content.trim()) {
+      const asksTools = Array.isArray(data.toolRequests) && data.toolRequests.length > 0;
+      if (data.phase === "final_answer") out.text = data.content;
+      else if (!asksTools) fallback = data.content;
+    } else if (e.type === "session.error" || e.type === "error") {
+      out.error = String(data.message ?? data.error ?? "Copilot reported an error");
+    } else if (e.type === "result") {
+      if (typeof e.sessionId === "string") out.sessionId = e.sessionId;
+      if (typeof e.exitCode === "number" && e.exitCode !== 0 && !out.error) out.error = `exit code ${e.exitCode}`;
+    }
+  }
+  out.text ??= fallback;
+  return out;
+}
+
+export class CopilotCliProvider implements types.Provider {
+  id = "copilot-cli" as const;
+  label = "GitHub Copilot (signed-in CLI)";
+  webSearch = true;
+
+  constructor(
+    private bin = process.env.HOWBOOK_COPILOT_BIN ?? "copilot",
+    private model = process.env.HOWBOOK_COPILOT_MODEL,
+    private home = process.env.COPILOT_HOME ?? path.join(os.homedir(), ".copilot"),
+  ) {}
+
+  available(): Promise<types.Availability> {
+    return checkVersion(this.bin);
+  }
+
+  async complete(options: types.CompleteOptions): Promise<types.CompleteResult> {
+    const tools: string[] = [];
+    if (options.tools?.web) tools.push("web_search", "web_fetch");
+    if (options.tools?.repoRoot) tools.push("view", "grep", "glob");
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "howbook-copilot-"));
+    const cwd = options.tools?.repoRoot ?? scratch;
+    let prompt = `${options.system}\n\n---\n\n${options.prompt}`;
+    const extraDirs: string[] = [];
+    if (Buffer.byteLength(prompt) > COPILOT_ARG_PROMPT_BYTES) {
+      const file = path.join(scratch, "task.md");
+      fs.writeFileSync(file, prompt);
+      prompt = `Your full task is in the file ${file}. Read all of it with the view tool (it is long; read it in parts until the end), then do exactly what it says. Reply only as it asks.`;
+      if (!tools.includes("view")) tools.push("view");
+      extraDirs.push(scratch);
+    }
+    const args = [
+      "-p",
+      prompt,
+      "--output-format",
+      "json",
+      "--no-custom-instructions",
+      "--no-ask-user",
+      "--no-auto-update",
+      "--allow-all-tools",
+      "-n",
+      COPILOT_RUN_NAME,
+      "-C",
+      cwd,
+      "--available-tools",
+      ...tools,
+    ];
+    if (options.tools?.web) args.push("--allow-all-urls");
+    for (const d of extraDirs) args.push("--add-dir", d);
+    if (this.model) args.push("--model", this.model);
+    const events: Array<Record<string, unknown>> = [];
+    try {
+      const result = await run(
+        this.bin,
+        args,
+        "",
+        cwd,
+        (line) => {
+          let event: Record<string, unknown>;
+          try {
+            event = JSON.parse(line);
+          } catch {
+            return;
+          }
+          events.push(event);
+          if (event.type === "tool.execution_start") {
+            const data = (event.data ?? {}) as Record<string, unknown>;
+            const activity = copilotActivity(String(data.toolName), (data.arguments as Record<string, unknown>) ?? {});
+            if (activity) options.onActivity?.(activity);
+          }
+        },
+        options.signal,
+      );
+      const outcome = copilotOutcome(events);
+      // Like Claude's --no-session-persistence and Codex's --ephemeral: leave no session behind.
+      if (outcome.sessionId && /^[\w-]+$/.test(outcome.sessionId)) {
+        fs.rmSync(path.join(this.home, "session-state", outcome.sessionId), { recursive: true, force: true });
+      }
+      if (outcome.text === undefined) {
+        const detail = outcome.error ?? (result.stderr.trim().split("\n").pop() || `exit code ${result.code}`);
+        throw new types.ProviderError(`GitHub Copilot stopped without an answer: ${shorten(detail)}`);
+      }
+      return { text: outcome.text, costUsd: 0 };
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
     }
   }
 }

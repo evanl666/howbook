@@ -81,3 +81,6 @@ export function chapterGoal(goal: string): string {
   const g = goal.trim().replace(/^(the )?(reader|learner|you)( will| can| should)?( be able to)?\s+/i, "");
   return g ? g[0]!.toUpperCase() + g.slice(1) : "";
 }
+
+/** How each coding agent is named to the reader. */
+export const AGENT_LABEL: Record<schema.AgentKind, string> = { claude: "Claude Code", codex: "Codex", copilot: "GitHub Copilot" };

@@ -5,7 +5,7 @@ import * as mock from "./mock";
 import * as types from "./types";
 
 /** Order tried when the user has not picked one: a signed-in CLI needs no key. */
-const PREFERENCE: types.ProviderId[] = ["claude-cli", "codex-cli", "anthropic", "openai"];
+const PREFERENCE: types.ProviderId[] = ["claude-cli", "codex-cli", "copilot-cli", "anthropic", "openai"];
 
 let registry: Map<types.ProviderId, types.Provider> | undefined;
 
@@ -15,6 +15,7 @@ export function all(): Map<types.ProviderId, types.Provider> {
     registry = new Map<types.ProviderId, types.Provider>([
       ["claude-cli", new cli.ClaudeCliProvider()],
       ["codex-cli", new cli.CodexCliProvider()],
+      ["copilot-cli", new cli.CopilotCliProvider()],
       ["anthropic", new api.AnthropicProvider()],
       ["openai", new api.OpenAIProvider()],
     ]);
@@ -67,6 +68,6 @@ export async function pick(requested?: string): Promise<types.Provider> {
     if (s.ok) return all().get(s.id)!;
   }
   throw new types.ProviderError(
-    "No model is available. Install and sign in to Claude Code or Codex, or set ANTHROPIC_API_KEY or OPENAI_API_KEY.",
+    "No model is available. Install and sign in to Claude Code, Codex or GitHub Copilot CLI, or set ANTHROPIC_API_KEY or OPENAI_API_KEY.",
   );
 }

@@ -72,6 +72,14 @@ function reply(prompt: string): unknown {
     const ids = [...prompt.matchAll(/"id":"([^"]+)","from"/g)].map((m) => m[1]);
     return { title: "Narrated", intro: "What to watch.", actors: [], steps: ids.map((id) => ({ id, narration: `Narrated ${id}.` })) };
   }
+  if (prompt.includes("wants one part of chapter")) {
+    if (prompt.includes("WHAT TO DO: Draw this part as a scene")) return { blocks: [{ type: "scene", scene: MOCK_SCENE }], summary: "Added a diagram." };
+    return { blocks: [{ type: "markdown", md: "The server checks a **fingerprint** of your password, never the password." }], summary: "Said it more simply." };
+  }
+  if (prompt.includes("revised.\n")) {
+    const kept = [...prompt.matchAll(/^\[([\w-]+)\] \w+ \(KEPT\):/gm)].map((m) => ({ keep: m[1] }));
+    return { blocks: [...kept, { type: "markdown", md: "A new closing paragraph about sessions." }], summary: "Rewrote the chapter around sessions." };
+  }
   if (prompt.includes("Change it as the reader asks")) {
     return { title: "Edited", scene: { ...MOCK_SCENE, title: "Edited scene" } };
   }
