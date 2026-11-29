@@ -12,14 +12,19 @@ import * as exporter from "./export";
 import * as blocks from "./pipeline/blocks";
 import * as flowPipeline from "./pipeline/flow";
 import * as generate from "./pipeline/generate";
+import * as refine from "./pipeline/refine";
+import * as search from "./search";
 import * as providers from "./providers/index";
 import * as repoTools from "./repoTools";
+import * as sessions from "./sessions";
 import * as store from "./store";
 
 /** Biggest request body: a large HAR or pasted document fits, a mistake does not take the server down. */
 export const MAX_BODY_BYTES = 25 * 1024 * 1024;
 /** Lines a code drawer may load at once. */
 export const MAX_SNIPPET_LINES = 400;
+/** Sessions the picker lists: about a month of steady use, more than anyone scrolls. */
+export const SESSION_LIST_LIMIT = 60;
 /** A comment line keeps idle event streams open through proxies and sleeping laptops. */
 export const SSE_KEEPALIVE_MS = 20_000;
 
@@ -79,6 +84,15 @@ function findBlock(book: schema.Book, anchor: schema.Anchor): schema.Block | und
   return book.chapters.find((c) => c.id === anchor.chapterId)?.blocks.find((b) => b.id === anchor.blockId);
 }
 
+/** Every scene block in a book: chapters, then answers to questions. */
+function findScene(book: schema.Book, blockId: string): schema.Scene | undefined {
+  for (const list of [...book.chapters.map((ch) => ch.blocks), ...book.threads.map((t) => t.answer)]) {
+    const b = list.find((x) => x.id === blockId);
+    if (b?.type === "scene") return b.scene;
+  }
+  return undefined;
+}
+
 function download(c: hono.Context, html: string, title: string) {
   const name = exporter.fileName(title);
   c.header("Content-Type", "text/html; charset=utf-8");
@@ -113,6 +127,12 @@ const NewBookBody = z.object({
   prompt: z.string().default(""),
   material: z.string().optional(),
   repoRoot: z.string().optional(),
+  url: z.string().optional(),
+  pdf: z.object({ name: z.string(), data: z.string() }).optional(),
+  sessionFile: z.string().optional(),
+  sessionAgent: schema.AgentKind.optional(),
+  diagram: z.object({ format: z.enum(["mermaid", "trace", "json"]), text: z.string() }).optional(),
+  depth: z.enum(["quick", "full"]).optional(),
   level: schema.Level.default("intermediate"),
   knows: z.string().optional(),
   language: z.string().optional(),
@@ -159,7 +179,6 @@ export function createApp(): hono.Hono {
   app.get("/api/books", (c) => c.json({ books: store.list() }));
   app.post("/api/books", async (c) => {
     const input = await body(c, NewBookBody);
-    if (input.mode === "repo" && input.repoRoot && !fs.existsSync(input.repoRoot)) throw new HttpError(`No folder at ${input.repoRoot}.`);
     try {
       return c.json({ book: await generate.createBook(input) });
     } catch (e) {
@@ -184,6 +203,95 @@ export function createApp(): hono.Hono {
       throw new HttpError((e as Error).message, 409);
     }
   });
+  app.post("/api/books/:id/grow", async (c) => {
+    const input = await body(c, z.object({ length: z.enum(["short", "standard", "deep"]).optional(), provider: z.string().optional() }));
+    needBook(c.req.param("id"));
+    try {
+      return c.json({ book: await generate.grow(c.req.param("id"), input) });
+    } catch (e) {
+      throw new HttpError((e as Error).message, 409);
+    }
+  });
+  app.post("/api/books/:id/lead/narrate", async (c) => {
+    const input = await body(c, z.object({ provider: z.string().optional() }));
+    needBook(c.req.param("id"));
+    try {
+      return c.json({ book: await generate.narrateLead(c.req.param("id"), input) });
+    } catch (e) {
+      throw new HttpError((e as Error).message, 409);
+    }
+  });
+  app.post("/api/books/:id/lead/edit", async (c) => {
+    const input = await body(c, z.object({ instruction: z.string(), provider: z.string().optional() }));
+    needBook(c.req.param("id"));
+    try {
+      return c.json({ book: await generate.editLead(c.req.param("id"), input.instruction, input) });
+    } catch (e) {
+      throw new HttpError((e as Error).message, 409);
+    }
+  });
+  // Changing a finished book: one part, a chapter, by hand; keeping, undoing.
+  const conflict = async <T>(work: () => T | Promise<T>): Promise<T> => {
+    try {
+      return await work();
+    } catch (e) {
+      throw new HttpError((e as Error).message, 409);
+    }
+  };
+  app.post("/api/books/:id/blocks/:blockId/refine", async (c) => {
+    const input = await body(
+      c,
+      z.object({
+        chapterId: z.string(),
+        action: schema.RefineAction,
+        instruction: z.string().optional(),
+        quote: z.string().optional(),
+        stepId: z.string().optional(),
+        provider: z.string().optional(),
+      }),
+    );
+    needBook(c.req.param("id"));
+    return c.json({ book: await conflict(() => refine.refineBlock(c.req.param("id"), { ...input, blockId: c.req.param("blockId") })) });
+  });
+  app.patch("/api/books/:id/blocks/:blockId", async (c) => {
+    const input = await body(
+      c,
+      z.object({
+        chapterId: z.string(),
+        md: z.string().optional(),
+        title: z.string().optional(),
+        code: z.string().optional(),
+        stepId: z.string().optional(),
+        label: z.string().optional(),
+        narration: z.string().optional(),
+        kept: z.boolean().optional(),
+      }),
+    );
+    needBook(c.req.param("id"));
+    const blockId = c.req.param("blockId");
+    if (input.kept !== undefined) return c.json({ book: await conflict(() => refine.keepBlock(c.req.param("id"), input.chapterId, blockId, input.kept!)) });
+    return c.json({ book: await conflict(() => refine.editBlock(c.req.param("id"), { ...input, blockId })) });
+  });
+  app.delete("/api/books/:id/blocks/:blockId", async (c) => {
+    needBook(c.req.param("id"));
+    const chapterId = c.req.query("chapterId") ?? "";
+    return c.json({ book: await conflict(() => refine.deleteBlock(c.req.param("id"), chapterId, c.req.param("blockId"))) });
+  });
+  app.post("/api/books/:id/chapters/:chapterId/revise", async (c) => {
+    const input = await body(c, z.object({ instruction: z.string(), provider: z.string().optional() }));
+    needBook(c.req.param("id"));
+    return c.json({ book: await conflict(() => refine.reviseChapter(c.req.param("id"), c.req.param("chapterId"), input.instruction, input)) });
+  });
+  app.post("/api/books/:id/revising/dismiss", async (c) => {
+    const input = await body(c, z.object({ chapterId: z.string(), blockId: z.string().optional() }));
+    needBook(c.req.param("id"));
+    return c.json({ book: refine.dismiss(c.req.param("id"), input.chapterId, input.blockId) });
+  });
+  app.post("/api/books/:id/versions/:vid/restore", async (c) => {
+    needBook(c.req.param("id"));
+    return c.json({ book: await conflict(() => refine.restore(c.req.param("id"), c.req.param("vid"))) });
+  });
+  app.get("/api/search", (c) => c.json({ hits: search.search(c.req.query("q") ?? "") }));
   app.post("/api/books/:id/cancel", (c) => c.json({ ok: generate.cancel(c.req.param("id")) }));
 
   app.post("/api/books/:id/ask", async (c) => {
@@ -283,6 +391,38 @@ export function createApp(): hono.Hono {
     const book = needBook(c.req.param("id"));
     return download(c, exporter.exportHtml({ kind: "book", book }), book.title);
   });
+
+  // One diagram on its own, as a page anyone can open: the shareable part of a book.
+  app.get("/api/books/:id/scenes/:blockId/export", (c) => {
+    const book = needBook(c.req.param("id"));
+    const scene = findScene(book, c.req.param("blockId"));
+    if (!scene) throw new HttpError("No such diagram.", 404);
+    const lead = generate.leadOf(book);
+    const isLead = lead?.blocks.some((b) => b.id === c.req.param("blockId"));
+    const intro = isLead ? lead!.blocks.find((b) => b.type === "markdown") : undefined;
+    const flow: schema.Flow = {
+      id: book.id,
+      schemaVersion: 1,
+      origin: book.origin ?? "ai",
+      prompt: book.prompt,
+      title: scene.title,
+      intro: intro?.type === "markdown" ? intro.md : scene.caption ?? "",
+      status: "ready",
+      progress: [],
+      scene,
+      sources: book.sources,
+      level: book.level,
+      language: book.language,
+      provider: book.provider,
+      costUsd: 0,
+      createdAt: book.createdAt,
+      updatedAt: book.updatedAt,
+    };
+    return download(c, exporter.exportHtml({ kind: "flow", flow }), scene.title);
+  });
+
+  // Coding-agent sessions on this computer, for walkthroughs.
+  app.get("/api/sessions", (c) => c.json({ sessions: sessions.listSessions({ limit: SESSION_LIST_LIMIT, cwd: c.req.query("cwd") || undefined }) }));
 
   app.get("/api/review", (c) => {
     const nowIso = new Date().toISOString();

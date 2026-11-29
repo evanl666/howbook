@@ -37,7 +37,7 @@ describe("API with the mock provider", () => {
   });
 
   it("writes a topic book end to end, then asks, merges, notes and reviews", async () => {
-    const created = await call("POST", "/api/books", { mode: "topic", prompt: "how login works", level: "beginner" });
+    const created = await call("POST", "/api/books", { mode: "topic", prompt: "how login works", level: "beginner", depth: "full" });
     expect(created.status).toBe(200);
     const id = created.data.book.id as string;
     const book = await until(async () => {
@@ -123,5 +123,76 @@ describe("API with the mock provider", () => {
       return r.data.flow.status === "ready" ? r.data.flow : undefined;
     });
     expect(after.scene.title).toBe("Edited scene");
+  });
+
+  it("refines one part, edits, keeps, revises a chapter and undoes, keeping notes", async () => {
+    const created = await call("POST", "/api/books", { mode: "topic", prompt: "how sessions work", level: "beginner", depth: "full" });
+    const id = created.data.book.id as string;
+    const ready = async () =>
+      until(async () => {
+        const r = await call("GET", `/api/books/${id}`);
+        const b = r.data.book;
+        return b.status === "ready" && !b.revising.some((x: any) => !x.error) ? b : undefined;
+      });
+    let book = await ready();
+    const ch = book.chapters[0];
+    const target = ch.blocks.find((b: any) => b.type === "markdown");
+    const others = book.chapters.flatMap((c: any) => c.blocks).filter((b: any) => b.id !== target.id);
+    await call("POST", `/api/books/${id}/notes`, { anchor: { chapterId: ch.id, blockId: target.id, quote: target.md.slice(0, 12) }, kind: "note", text: "mine" });
+
+    const refined = await call("POST", `/api/books/${id}/blocks/${target.id}/refine`, { chapterId: ch.id, action: "simpler" });
+    expect(refined.status).toBe(200);
+    expect(refined.data.book.revising).toHaveLength(1);
+    book = await ready();
+    const blocksNow = book.chapters.flatMap((c: any) => c.blocks);
+    expect(blocksNow.find((b: any) => b.id === target.id).md).toContain("fingerprint");
+    for (const o of others) expect(blocksNow.find((b: any) => b.id === o.id)).toEqual(o);
+    expect(book.versions.at(-1).summary).toBe("Said it more simply.");
+    expect(book.notes[0].anchor.blockId).toBe(target.id);
+
+    const undone = await call("POST", `/api/books/${id}/versions/${book.versions.at(-1).id}/restore`);
+    expect(undone.data.book.chapters[0].blocks.find((b: any) => b.id === target.id).md).toBe(target.md);
+
+    const edited = await call("PATCH", `/api/books/${id}/blocks/${target.id}`, { chapterId: ch.id, md: "Hand-written." });
+    expect(edited.data.book.chapters[0].blocks.find((b: any) => b.id === target.id).md).toBe("Hand-written.");
+    const empty = await call("PATCH", `/api/books/${id}/blocks/${target.id}`, { chapterId: ch.id, md: "  " });
+    expect(empty.status).toBe(409);
+
+    const kept = await call("PATCH", `/api/books/${id}/blocks/${target.id}`, { chapterId: ch.id, kept: true });
+    expect(kept.data.book.kept).toEqual([target.id]);
+    await call("POST", `/api/books/${id}/chapters/${ch.id}/revise`, { instruction: "focus on sessions" });
+    book = await ready();
+    expect(book.chapters[0].blocks.map((b: any) => b.md ?? b.type)).toEqual(["Hand-written.", "A new closing paragraph about sessions."]);
+    expect(book.notes[0].anchor.blockId).toBe(target.id);
+
+    const removed = await call("DELETE", `/api/books/${id}/blocks/${book.chapters[0].blocks[1].id}?chapterId=${ch.id}`);
+    expect(removed.data.book.chapters[0].blocks).toHaveLength(1);
+    const noChange = await call("POST", `/api/books/${id}/chapters/${ch.id}/revise`, { instruction: " " });
+    expect(noChange.status).toBe(409);
+
+    const hits = await call("GET", "/api/search?q=hand-written");
+    expect(hits.data.hits[0]).toMatchObject({ bookId: id, blockId: target.id, kind: "text" });
+  });
+
+  it("opens with one playable diagram, then grows into a full book in place", async () => {
+    const created = await call("POST", "/api/books", { mode: "topic", prompt: "how cookies work" });
+    const id = created.data.book.id as string;
+    const quick = await until(async () => {
+      const b = (await call("GET", `/api/books/${id}`)).data.book;
+      return b.status === "ready" ? b : undefined;
+    });
+    expect(quick.depth).toBe("quick");
+    expect(quick.chapters.map((c: any) => c.kind)).toEqual(["lead"]);
+    expect(quick.chapters[0].blocks.map((b: any) => b.type)).toEqual(["markdown", "scene"]);
+    const lead = quick.chapters[0];
+
+    expect((await call("POST", `/api/books/${id}/grow`, {})).status).toBe(200);
+    const full = await until(async () => {
+      const b = (await call("GET", `/api/books/${id}`)).data.book;
+      return b.status === "ready" && b.depth === "full" ? b : undefined;
+    });
+    expect(full.chapters.length).toBeGreaterThan(1);
+    expect(full.chapters[0]).toEqual(lead);
+    expect((await call("POST", `/api/books/${id}/grow`, {})).status).toBe(409);
   });
 });

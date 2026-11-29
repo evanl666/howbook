@@ -7,9 +7,11 @@ import * as toastLib from "../lib/toast";
 import { BlockView, type BlockHandlers } from "../components/Blocks";
 import { Icon } from "../components/Icon";
 import { highlight, Markdown, MdContext } from "../components/Markdown";
+import * as refine from "../components/Refine";
+import { ScenePlayer } from "../components/ScenePlayer";
 import { Menu, PageHead, ProgressFeed, SourceList, useElapsed } from "./FlowPage";
 
-type Tab = "ask" | "notes";
+type Tab = "ask" | "notes" | "history";
 type CodeRef = { file: string; startLine: number; endLine: number };
 interface Pending {
   anchor: schema.Anchor;
@@ -21,6 +23,8 @@ interface Pending {
 const MAX_QUOTE_CHARS = 600;
 /** Lines of context shown around referenced code in the drawer. */
 const CODE_CONTEXT_LINES = 30;
+/** Delay before jumping to a search hit, so diagrams have laid out and the scroll lands right. */
+const ARRIVE_SCROLL_MS = 350;
 /** Reading pace used for the "min read" estimate. */
 const WORDS_PER_MINUTE = 220;
 
@@ -39,7 +43,8 @@ const NOTE_KIND: Record<schema.NoteKind, { label: string; icon: string; color: s
   card: { label: "Card", icon: "cards", color: "var(--green)" },
 };
 
-const MODE_LABEL: Record<schema.BookMode, string> = { topic: "From a topic", text: "From your text", repo: "From code" };
+const MODE_LABEL: Record<schema.BookMode, string> = { topic: "From a topic", text: "From your text", repo: "From code", session: "From an agent session", diagram: "From a diagram" };
+const LENGTH_LABEL: Record<string, string> = { short: "Short · 3 chapters", standard: "Standard · 5–6 chapters", deep: "Deep · 8–10 chapters" };
 const LEVEL_LABEL: Record<schema.Level, string> = { beginner: "For beginners", intermediate: "Some background", expert: "Expert" };
 
 async function sha1Short(text: string): Promise<string> {
@@ -141,6 +146,9 @@ export function BookPage({ id }: { id: string }) {
   const [hashes, setHashes] = React.useState<Map<string, string>>(new Map());
   const [focusNote, setFocusNote] = React.useState<string | null>(null);
   const [activeChapter, setActiveChapter] = React.useState("");
+  const [refining, setRefining] = React.useState<refine.Target | null>(null);
+  const [editing, setEditing] = React.useState<refine.Target | null>(null);
+  const [revisingChapter, setRevisingChapter] = React.useState<string | null>(null);
   const readerRef = React.useRef<HTMLDivElement>(null);
 
   const md = React.useMemo(() => ({ sources: book?.sources ?? [], glossary: book?.glossary ?? [] }), [book?.sources, book?.glossary]);
@@ -185,6 +193,18 @@ export function BookPage({ id }: { id: string }) {
     },
     [],
   );
+
+  // A search hit opens the book at the part it found (?at=block or ?ch=chapter).
+  const arrived = React.useRef(false);
+  React.useEffect(() => {
+    if (!book || arrived.current) return;
+    arrived.current = true;
+    const q = new URLSearchParams(location.search);
+    const at = q.get("at") ?? undefined;
+    const ch = q.get("ch");
+    if (!at && !ch) return;
+    setTimeout(() => scrollToBlock({ chapterId: ch ?? "", blockId: at }), ARRIVE_SCROLL_MS);
+  }, [book]);
 
   // Which chapter is on screen, for the contents.
   React.useEffect(() => {
@@ -264,16 +284,84 @@ export function BookPage({ id }: { id: string }) {
   if (error) return <div className="flow-page"><div className="error-line" style={{ marginTop: 40 }}>{error}</div></div>;
   if (!book) return <div className="working-box"><div className="spinner" /></div>;
 
+  const exportScene = (blockId: string) => {
+    window.location.href = `/api/books/${id}/scenes/${blockId}/export`;
+  };
   const handlersFor = (chapterId: string): BlockHandlers => ({
     onAskStep: (block, step) => startAsk({ chapterId, blockId: block.id, stepId: step.id, quote: step.label }, `Step: ${step.label}`),
+    onChangeStep: (block, step) => (setEditing(null), setRefining({ chapterId, blockId: block.id, stepId: step.id })),
     onOpenCode: book.repo ? setDrawer : undefined,
     onToast: toast,
+    shareFor: (block) => [{ label: "Download this diagram (HTML)", icon: "download", run: () => exportScene(block.id) }],
   });
 
+  const lead = book.chapters.find((c) => c.kind === "lead");
+  const body = book.chapters.filter((c) => c.kind !== "lead");
   const scenes = book.chapters.reduce((a, c) => a + c.blocks.filter((b) => b.type === "scene").length, 0);
   const minutes = Math.max(1, Math.round(wordCount(book) / WORDS_PER_MINUTE));
   const writing = book.status === "researching" || book.status === "writing";
-  const doneCount = book.chapters.filter((c) => c.status === "done").length;
+  const doneCount = body.filter((c) => c.status === "done").length;
+  const origin = book.session ? `${look.AGENT_LABEL[book.session.agent]} session` : book.repo ? `From ${book.repo.name}` : MODE_LABEL[book.mode];
+
+  const isAt = (t: refine.Target | null, c: schema.Chapter, b: schema.Block) => t?.chapterId === c.id && t.blockId === b.id;
+  const renderBlock = (c: schema.Chapter, b: schema.Block, content?: React.ReactNode) => {
+    const changing = book.revising.filter((r) => r.chapterId === c.id && r.blockId === b.id);
+    const kept = book.kept.includes(b.id);
+    const editHere = isAt(editing, c, b) ? editing : null;
+    return (
+    <div key={b.id} className={`block${changing.some((r) => !r.error) ? " revising" : ""}${isAt(refining, c, b) ? " refining" : ""}`} data-block-id={b.id}>
+      <div className="block-gutter">
+        <button className="icon" title="Change this: expand, simplify, fix, add an example" aria-label="Change this" onClick={() => (setEditing(null), setRefining(isAt(refining, c, b) && !refining?.stepId ? null : { chapterId: c.id, blockId: b.id }))}>
+          <Icon name="wand" />
+        </button>
+        <button className="icon" title="Ask about this" aria-label="Ask about this" onClick={() => startAsk({ chapterId: c.id, blockId: b.id }, blockLabel(b))}>
+          <Icon name="message" />
+        </button>
+        <button className="icon" title="Add a note" aria-label="Add a note" onClick={() => void addNote({ chapterId: c.id, blockId: b.id }, "note")}>
+          <Icon name="sticky" />
+        </button>
+      </div>
+      {(notesByBlock.get(b.id) || threadsByBlock.get(b.id) || kept) && (
+        <div className="block-marks">
+          {kept && (
+            <button className="kept" title="Kept: rewrites leave it as it is" onClick={() => setRefining({ chapterId: c.id, blockId: b.id })}>
+              <Icon name="check" size={12} />
+            </button>
+          )}
+          {threadsByBlock.get(b.id) ? (
+            <button className="ask" title="Questions here" onClick={() => (setTab("ask"), setMarginOpen(true))}>
+              {threadsByBlock.get(b.id)}
+            </button>
+          ) : null}
+          {notesByBlock.get(b.id) ? (
+            <button title="Notes here" onClick={() => (setTab("notes"), setMarginOpen(true))}>
+              {notesByBlock.get(b.id)}
+            </button>
+          ) : null}
+        </div>
+      )}
+      {editHere && b.type !== "scene" ? (
+        <refine.BlockEditor book={book} block={b} target={editHere} set={set} onDone={() => setEditing(null)} />
+      ) : (
+        <div className="block-body">{content ?? <BlockView block={b} handlers={handlersFor(c.id)} />}</div>
+      )}
+      {editHere && b.type === "scene" && <refine.BlockEditor book={book} block={b} target={editHere} set={set} onDone={() => setEditing(null)} />}
+      {changing.map((r) => (
+        <refine.RevisingLine key={r.at} book={book} entry={r} set={set} />
+      ))}
+      {refining && isAt(refining, c, b) && (
+        <refine.RefineBar
+          book={book}
+          block={b}
+          target={refining}
+          set={set}
+          onEdit={() => (setEditing(refining), setRefining(null))}
+          onClose={() => setRefining(null)}
+        />
+      )}
+    </div>
+    );
+  };
   const notesByBlock = new Map<string, number>();
   for (const n of book.notes) if (n.anchor.blockId) notesByBlock.set(n.anchor.blockId, (notesByBlock.get(n.anchor.blockId) ?? 0) + 1);
   const threadsByBlock = new Map<string, number>();
@@ -290,7 +378,15 @@ export function BookPage({ id }: { id: string }) {
           <div className="book-title">{book.title}</div>
           {book.subtitle && <div className="book-sub">{book.subtitle}</div>}
           <div className="list" style={{ padding: 0 }}>
-            {book.chapters.map((c, i) => (
+            {lead && (
+              <button className={`item${activeChapter === lead.id ? " selected" : ""}`} onClick={() => scrollToBlock({ chapterId: lead.id })}>
+                <span className="n">
+                  <Icon name="play" size={11} />
+                </span>
+                <span className="label">{lead.title}</span>
+              </button>
+            )}
+            {body.map((c, i) => (
               <button key={c.id} className={`item${activeChapter === c.id ? " selected" : ""}`} onClick={() => scrollToBlock({ chapterId: c.id })}>
                 <span className="n">{i + 1}</span>
                 <span className="label">{c.title}</span>
@@ -358,15 +454,15 @@ export function BookPage({ id }: { id: string }) {
             <div className="reader-col">
               <header className="book-cover">
                 <div className="kicker">
-                  <span className="chip">{book.repo ? `From ${book.repo.name}` : MODE_LABEL[book.mode]}</span>
+                  <span className="chip">{origin}</span>
                   <span>{LEVEL_LABEL[book.level]}</span>
-                  {book.chapters.length > 0 && <span>· {book.chapters.length} chapters</span>}
+                  {body.length > 0 && <span>· {body.length} chapters</span>}
                   {scenes > 0 && <span>· {scenes} diagrams</span>}
                   {doneCount > 0 && <span>· {minutes} min read</span>}
                 </div>
                 <h1>{book.title}</h1>
                 {book.subtitle && <p className="subtitle">{book.subtitle}</p>}
-                {writing && book.chapters.length > 0 && <WritingLine book={book} />}
+                {writing && body.length > 0 && <WritingLine book={book} />}
               </header>
 
               {book.status === "error" && (
@@ -378,14 +474,35 @@ export function BookPage({ id }: { id: string }) {
                   </button>
                 </div>
               )}
-              {book.status === "researching" && <ProgressFeed lines={book.progress} since={book.createdAt} running />}
+              {lead && (
+                <LeadSection
+                  book={book}
+                  chapter={lead}
+                  renderBlock={renderBlock}
+                  handlers={handlersFor(lead.id)}
+                  onExport={exportScene}
+                  set={set}
+                />
+              )}
+              {book.status === "researching" && <ProgressFeed lines={book.progress} since={phaseStart(book)} running />}
 
-              {book.chapters.map((c, i) => (
+              {body.map((c, i) => (
                 <section key={c.id} className="chapter" data-chapter-id={c.id} id={`ch-${c.id}`}>
                   <h2>
                     <span className="n">{i + 1}</span>
                     {c.title}
+                    {c.status === "done" && (
+                      <button className="icon ch-revise" title="Revise this chapter" aria-label="Revise this chapter" onClick={() => setRevisingChapter(revisingChapter === c.id ? null : c.id)}>
+                        <Icon name="wand" size={15} />
+                      </button>
+                    )}
                   </h2>
+                  {revisingChapter === c.id && <refine.ChapterRevise book={book} chapter={c} set={set} onClose={() => setRevisingChapter(null)} />}
+                  {book.revising
+                    .filter((r) => r.chapterId === c.id && !r.blockId)
+                    .map((r) => (
+                      <refine.RevisingLine key={r.at} book={book} entry={r} set={set} />
+                    ))}
                   {c.goal && (
                   <p className="goal">
                     <span className="goal-k">Goal</span> {look.chapterGoal(c.goal)}
@@ -412,35 +529,7 @@ export function BookPage({ id }: { id: string }) {
                       </button>
                     </div>
                   )}
-                  {c.blocks.map((b) => (
-                    <div key={b.id} className="block" data-block-id={b.id}>
-                      <div className="block-gutter">
-                        <button className="icon" title="Ask about this" aria-label="Ask about this" onClick={() => startAsk({ chapterId: c.id, blockId: b.id }, blockLabel(b))}>
-                          <Icon name="message" />
-                        </button>
-                        <button className="icon" title="Add a note" aria-label="Add a note" onClick={() => void addNote({ chapterId: c.id, blockId: b.id }, "note")}>
-                          <Icon name="sticky" />
-                        </button>
-                      </div>
-                      {(notesByBlock.get(b.id) || threadsByBlock.get(b.id)) && (
-                        <div className="block-marks">
-                          {threadsByBlock.get(b.id) ? (
-                            <button className="ask" title="Questions here" onClick={() => (setTab("ask"), setMarginOpen(true))}>
-                              {threadsByBlock.get(b.id)}
-                            </button>
-                          ) : null}
-                          {notesByBlock.get(b.id) ? (
-                            <button title="Notes here" onClick={() => (setTab("notes"), setMarginOpen(true))}>
-                              {notesByBlock.get(b.id)}
-                            </button>
-                          ) : null}
-                        </div>
-                      )}
-                      <div className="block-body">
-                        <BlockView block={b} handlers={handlersFor(c.id)} />
-                      </div>
-                    </div>
-                  ))}
+                  {c.blocks.map((b) => renderBlock(c, b))}
                 </section>
               ))}
 
@@ -474,6 +563,9 @@ export function BookPage({ id }: { id: string }) {
                 <button className={tab === "notes" ? "on" : ""} onClick={() => setTab("notes")}>
                   Notes{book.notes.length ? ` · ${book.notes.length}` : ""}
                 </button>
+                <button className={tab === "history" ? "on" : ""} onClick={() => setTab("history")} title="Every change, with undo">
+                  History
+                </button>
               </div>
               <span className="spacer" />
               <button className="icon" onClick={() => setMarginOpen(false)} aria-label="Close panel">
@@ -483,8 +575,10 @@ export function BookPage({ id }: { id: string }) {
             <div className="margin-body">
               {tab === "ask" ? (
                 <AskPanel book={book} pending={pending} onCancel={() => setPending(null)} onAsk={ask} onFollow={startAsk} set={set} handlersFor={handlersFor} />
-              ) : (
+              ) : tab === "notes" ? (
                 <NotesPanel book={book} hashes={hashes} set={set} focusNote={focusNote} onFocused={() => setFocusNote(null)} />
+              ) : (
+                <refine.HistoryPanel book={book} set={set} onShow={(chapterId) => scrollToBlock({ chapterId })} />
               )}
             </div>
           </aside>
@@ -505,6 +599,20 @@ export function BookPage({ id }: { id: string }) {
             <Icon name="message" size={14} />
             Ask
           </button>
+          {sel.anchor.blockId && (
+            <button
+              title="Expand, simplify, fix or add to this part"
+              onClick={() => {
+                setEditing(null);
+                setRefining({ chapterId: sel.anchor.chapterId, blockId: sel.anchor.blockId!, quote: sel.anchor.quote });
+                window.getSelection()?.removeAllRanges();
+                setSel(null);
+              }}
+            >
+              <Icon name="wand" size={14} />
+              Change
+            </button>
+          )}
           <button onClick={() => void addNote(sel.anchor, "later")} title="Mark to come back to">
             <Icon name="bookmark" size={14} />
             Later
@@ -515,20 +623,156 @@ export function BookPage({ id }: { id: string }) {
           </button>
         </div>
       )}
+      <refine.UndoPill book={book} set={set} onHistory={() => (setTab("history"), setMarginOpen(true))} />
       {drawer && book.repo && <CodeDrawer bookId={id} target={drawer} onClose={() => setDrawer(null)} />}
     </MdContext.Provider>
   );
 }
 
+/**
+ * The opening diagram, big and playing, with its short explanation; below it,
+ * ways to change it and to grow the answer into a full book in place.
+ */
+function LeadSection({
+  book,
+  chapter,
+  renderBlock,
+  handlers,
+  onExport,
+  set,
+}: {
+  book: schema.Book;
+  chapter: schema.Chapter;
+  renderBlock: (c: schema.Chapter, b: schema.Block, content?: React.ReactNode) => React.ReactNode;
+  handlers: BlockHandlers;
+  onExport: (blockId: string) => void;
+  set: (b: schema.Book) => void;
+}) {
+  const toast = toastLib.useToast();
+  const [instruction, setInstruction] = React.useState("");
+  const [length, setLength] = React.useState("standard");
+  const [busy, setBusy] = React.useState("");
+  const scene = chapter.blocks.find((b) => b.type === "scene");
+  const changing = chapter.status === "writing";
+  const writing = book.status === "researching" || book.status === "writing";
+  const quick = book.depth === "quick";
+  const imported = book.mode === "diagram";
+
+  const run = async (what: string, path: string, payload: unknown) => {
+    setBusy(what);
+    try {
+      const res = await api.post<{ book: schema.Book }>(path, payload);
+      set(res.book);
+      return true;
+    } catch (e) {
+      toast((e as Error).message);
+      return false;
+    } finally {
+      setBusy("");
+    }
+  };
+
+  return (
+    <section className="chapter lead-chapter" data-chapter-id={chapter.id} id={`ch-${chapter.id}`}>
+      {chapter.blocks.map((b) =>
+        b.type === "scene"
+          ? renderBlock(
+              chapter,
+              b,
+              <ScenePlayer
+                scene={b.scene}
+                autoPlay
+                globalKeys={quick}
+                onAskStep={handlers.onAskStep ? (st) => handlers.onAskStep!(b, st) : undefined}
+                onChangeStep={handlers.onChangeStep ? (st) => handlers.onChangeStep!(b, st) : undefined}
+                onOpenCode={handlers.onOpenCode}
+                onToast={handlers.onToast}
+                share={[{ label: "Download this diagram (HTML)", icon: "download", run: () => onExport(b.id) }]}
+              />,
+            )
+          : renderBlock(chapter, b),
+      )}
+      {scene && (
+        <div className="flow-tools">
+          {imported && (
+            <button className="secondary" disabled={!!busy || changing} onClick={() => void run("narrate", `/api/books/${book.id}/lead/narrate`, {})} title="Have AI explain each step: what it carries and why">
+              <Icon name="wand" />
+              Explain each step with AI
+            </button>
+          )}
+          <form
+            className="change-box"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!instruction.trim()) return;
+              void run("edit", `/api/books/${book.id}/lead/edit`, { instruction }).then((ok) => ok && setInstruction(""));
+            }}
+          >
+            <Icon name="wand" className="muted" />
+            <input value={instruction} onChange={(e) => setInstruction(e.target.value)} placeholder="Change it… e.g. add what happens when the token has expired" disabled={!!busy || changing} aria-label="Change the diagram" />
+            <button type="submit" className="send" disabled={!instruction.trim() || !!busy || changing} style={{ width: 30, height: 30, minHeight: 30, padding: 0 }} aria-label="Apply">
+              {busy === "edit" || changing ? <span className="spinner" style={{ width: 12, height: 12, borderTopColor: "var(--bg)" }} /> : <Icon name="send" />}
+            </button>
+          </form>
+        </div>
+      )}
+      {changing && (
+        <div className="row small muted" style={{ marginTop: 8 }}>
+          <span className="spinner" style={{ width: 14, height: 14 }} />
+          Redrawing. The diagram above still plays.
+        </div>
+      )}
+      {chapter.error && !changing && (
+        <div className="error-line" style={{ marginTop: 8 }}>
+          <Icon name="x" />
+          {chapter.error}
+        </div>
+      )}
+      {quick && !writing && book.status !== "error" && (
+        <div className="grow-card">
+          <div className="grow-text">
+            <b>{book.session ? "Want the whole story?" : "Want to really learn it?"}</b>
+            <span>
+              {book.session
+                ? "Grow this into a full walkthrough: what the agent did, the forks it took and the bugs it hit, chapter by chapter, each step linked to the session."
+                : "Grow this into a book right here: chapters with more diagrams, a quiz in each, and every claim cited. Ask about any line as you read."}
+            </span>
+          </div>
+          <div className="grow-actions">
+            <select value={length} onChange={(e) => setLength(e.target.value)} aria-label="Length">
+              {Object.entries(LENGTH_LABEL).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+            <button className="primary" disabled={!!busy} onClick={() => void run("grow", `/api/books/${book.id}/grow`, { length })}>
+              {busy === "grow" ? <span className="spinner" style={{ width: 14, height: 14 }} /> : <Icon name="book" />}
+              Grow into a book
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** When the current stage began: growing a quick book restarts the clock. */
+function phaseStart(book: schema.Book): string {
+  const grew = [...book.progress].reverse().find((p) => p.text.startsWith("Growing into"));
+  return grew?.at ?? book.createdAt;
+}
+
 function WritingLine({ book }: { book: schema.Book }) {
-  const elapsed = useElapsed(book.createdAt, true);
-  const done = book.chapters.filter((c) => c.status === "done").length;
+  const elapsed = useElapsed(phaseStart(book), true);
+  const body = book.chapters.filter((c) => c.kind !== "lead");
+  const done = body.filter((c) => c.status === "done").length;
   const last = book.progress[book.progress.length - 1]?.text;
   return (
     <div className="row small muted" style={{ marginTop: 14 }}>
       <span className="spinner" style={{ width: 14, height: 14 }} />
       <span>
-        {done} of {book.chapters.length} chapters ready · {elapsed}
+        {done} of {body.length} chapters ready · {elapsed}
       </span>
       {last && <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>· {last}</span>}
     </div>

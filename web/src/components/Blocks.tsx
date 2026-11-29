@@ -12,9 +12,12 @@ import { ScenePlayer, type ShareAction } from "./ScenePlayer";
 
 export interface BlockHandlers {
   onAskStep?: (block: schema.Block, step: schema.Step) => void;
+  onChangeStep?: (block: schema.Block, step: schema.Step) => void;
   onOpenCode?: (ref: { file: string; startLine: number; endLine: number }) => void;
   onToast?: (text: string) => void;
   share?: ShareAction[];
+  /** Share actions for one scene (e.g. download just that diagram); wins over `share`. */
+  shareFor?: (block: schema.Block) => ShareAction[];
 }
 
 const CALLOUT_ICON: Record<string, string> = { insight: "kind:concept", warning: "kind:auth", tip: "kind:model", story: "book" };
@@ -31,9 +34,10 @@ export function BlockView({ block, compact, handlers }: { block: schema.Block; c
           scene={block.scene}
           compact={compact}
           onAskStep={handlers?.onAskStep ? (s) => handlers.onAskStep!(block, s) : undefined}
+          onChangeStep={handlers?.onChangeStep ? (s) => handlers.onChangeStep!(block, s) : undefined}
           onOpenCode={handlers?.onOpenCode}
           onToast={handlers?.onToast}
-          share={handlers?.share}
+          share={handlers?.shareFor?.(block) ?? handlers?.share}
         />
       );
     case "callout":
