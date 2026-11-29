@@ -770,3 +770,24 @@ h1.book-title:hover { background: var(--side); }
 .margin-body, .thread, .thread .follow { grid-template-columns: minmax(0, 1fr); }
 .anchor-quote { overflow-wrap: anywhere; }
 .side-tags { padding: 0 8px; margin: 2px 0 4px; }
+
+/* Outline: the plan of a book being written, editable before each chapter is written */
+.outline-card { margin: 24px 0 8px; padding: 14px 16px 10px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--card); box-shadow: var(--shadow); }
+.outline-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-bottom: 8px; }
+.outline-list { list-style: none; margin: 0; padding: 0; }
+.outline-row { display: flex; align-items: center; gap: 10px; min-height: 34px; border-top: 1px solid var(--line); }
+.outline-row:first-child { border-top: none; }
+.outline-row .n { width: 18px; flex: none; color: var(--muted); font-size: var(--small); font-variant-numeric: tabular-nums; }
+.outline-title { flex: 1; min-width: 0; font: inherit; font-size: 14px; color: var(--text); text-align: left; padding: 4px 6px; margin-left: -6px; border: 1px solid transparent; border-radius: var(--radius); background: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+input.outline-title:hover { border-color: var(--line); }
+.outline-row.done .outline-title { color: var(--text); }
+.outline-state { display: inline-flex; align-items: center; gap: 6px; flex: none; width: 70px; }
+.outline-spacer { width: 28px; flex: none; }
+.add-chapter { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); margin-top: 6px; }
+.add-chapter:hover { color: var(--text); }
+.add-chapter-form { display: grid; gap: 8px; margin-top: 10px; }
+.book-end { margin: 28px 0 8px; padding-top: 14px; border-top: 1px dashed var(--line); }
+@media (max-width: 560px) {
+  .outline-state { width: auto; }
+  .outline-state { font-size: 0; gap: 0; }
+}

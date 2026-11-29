@@ -238,11 +238,24 @@ export function createApp(): hono.Hono {
         store.update(c.req.param("id"), (b) => {
           const ch = b.chapters.find((x) => x.id === c.req.param("chapterId"));
           if (!ch) throw new Error("That chapter no longer exists.");
-          if (patch.title !== undefined) ch.title = patch.title.trim();
+          if (patch.title !== undefined) {
+            ch.title = patch.title.trim();
+            // An unwritten chapter is written from its plan, so the plan follows the new title.
+            if (ch.status !== "done" && ch.plan) ch.plan = ch.plan.replace(/^Title: .*$/m, `Title: ${ch.title}`);
+          }
           if (patch.tags) ch.tags = tagLib.cleanTags(patch.tags);
         }),
       ),
     });
+  });
+  app.post("/api/books/:id/chapters", async (c) => {
+    const input = await body(c, z.object({ title: z.string(), goal: z.string().optional(), after: z.string().optional() }));
+    needBook(c.req.param("id"));
+    return c.json({ book: await conflict(() => generate.addChapter(c.req.param("id"), input)) });
+  });
+  app.delete("/api/books/:id/chapters/:chapterId", async (c) => {
+    needBook(c.req.param("id"));
+    return c.json({ book: await conflict(() => generate.dropChapter(c.req.param("id"), c.req.param("chapterId"))) });
   });
   app.post("/api/books/:id/retry", async (c) => {
     try {
