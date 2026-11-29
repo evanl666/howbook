@@ -9,6 +9,7 @@ import * as toastLib from "../lib/toast";
 import { BlockView, type BlockHandlers } from "../components/Blocks";
 import { Icon } from "../components/Icon";
 import { highlight, Markdown, MdContext } from "../components/Markdown";
+import * as outline from "../components/Outline";
 import * as refine from "../components/Refine";
 import { ScenePlayer } from "../components/ScenePlayer";
 import { TagEditor } from "../components/Tags";
@@ -499,6 +500,9 @@ export function BookPage({ id }: { id: string }) {
                 />
               )}
               {book.status === "researching" && <ProgressFeed lines={book.progress} since={phaseStart(book)} running />}
+              {book.depth === "full" && body.length > 0 && doneCount < body.length && (
+                <outline.OutlineCard book={book} set={set} onToast={toast} onOpen={(chapterId) => scrollToBlock({ chapterId })} />
+              )}
 
               {body.map((c, i) => (
                 <section key={c.id} className="chapter" data-chapter-id={c.id} id={`ch-${c.id}`}>
@@ -555,6 +559,11 @@ export function BookPage({ id }: { id: string }) {
                 </section>
               ))}
 
+              {book.depth === "full" && body.length > 0 && doneCount === body.length && (
+                <div className="book-end">
+                  <outline.AddChapter book={book} set={set} onToast={toast} />
+                </div>
+              )}
               {book.glossary.length > 0 && (
                 <section className="chapter" id="glossary">
                   <h2>Glossary</h2>

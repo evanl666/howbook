@@ -13,6 +13,30 @@ export const CHAPTERS_BY_LENGTH: Record<Length, string> = {
   deep: "8 to 10",
 };
 
+/** A broad request ("how to design X") needs room for every layer a practitioner decides on. */
+export const BROAD_CHAPTERS_BY_LENGTH: Record<Length, string> = {
+  short: "4 to 5",
+  standard: "7 to 8",
+  deep: "9 to 11",
+};
+
+/** How many chapters to plan for a book. */
+export function chapterCount(length: Length, broad?: boolean): string {
+  return (broad ? BROAD_CHAPTERS_BY_LENGTH : CHAPTERS_BY_LENGTH)[length];
+}
+
+/** Planning rules for a broad request: a practitioner's book, not an overview. */
+function broadPlanRules(guide?: boolean): string {
+  return `
+THIS IS A BROAD REQUEST. The reader wants a real book they can build from, not an overview. Plan for depth:
+- ${guide ? 'It is a STEP-BY-STEP GUIDE: every chapter is one step the reader follows in order, titled "Step N: <what you do>" (e.g. "Step 3: Give agents tools safely"). Each step builds on what the previous steps put in place, and says what exists at the end of it.' : "Order the chapters so each builds on the previous ones, like the parts of a good engineering book."}
+- Cover every layer a practitioner has to decide on for this subject, each in its own chapter (for a system: requirements and the reference architecture, then each major subsystem, then security, testing/evaluation, operations and observability, rollout). Do not merge several layers into one vague chapter.
+- The book opens with a one-diagram overview the reader already sees, so the first chapter must not be only a high-level overview: make it concrete from the start (requirements, constraints, the reference architecture with real components).
+- For each chapter give 4 to 6 points that are concrete: named components, real products or open-source projects, decisions with their options, numbers and limits, failure modes. Not generic headings like "best practices".
+- Every chapter plans at least one scene of something moving through the system (a request, a tool call, a token, an event).
+- Research more widely for this: 12 to 20 sources, including engineering blogs and docs from teams that built this for real.`;
+}
+
 const LEVEL_TEXT: Record<schema.Level, string> = {
   beginner: "a beginner: assume no background, define every term the first time, lean on analogies",
   intermediate: "a working practitioner: skip the basics they surely know, focus on mechanisms and why",
@@ -102,6 +126,10 @@ export function topicResearchPrompt(args: {
   language: string;
   length: Length;
   web: boolean;
+  /** A broad request: plan a deeper, practitioner's book. */
+  broad?: boolean;
+  /** Step by step: chapters are steps followed in order. */
+  guide?: boolean;
 }): string {
   const material = args.userText
     ? `\nThe reader gave this material. Treat it as the primary source (id "u1"); ${args.web ? "use web research to check and extend it" : "do not add outside facts beyond common knowledge"}.\n<material>\n${args.userText}\n</material>\n`
@@ -111,9 +139,9 @@ ${readerLine(args.level, args.knows, args.language)}
 ${material}
 Your job now is RESEARCH and PLANNING, not writing the book.
 ${args.web ? `1. Research the topic on the web. Prefer primary and authoritative sources: specifications/RFCs, official docs, the original papers, well-known engineering blogs. Look at 8 to 15 sources. Read the important ones, do not rely on search snippets.` : "1. Work from the material and well-established knowledge."}
-2. Plan a book of ${CHAPTERS_BY_LENGTH[args.length]} chapters that takes this reader from where they are to real understanding. The first chapter gives the big picture (one end-to-end scene of the whole thing). Later chapters zoom into the parts that matter most. Order chapters so each builds on the previous ones.
+2. Plan a book of ${chapterCount(args.length, args.broad)} chapters that takes this reader from where they are to real understanding. ${args.broad ? "" : "The first chapter gives the big picture (one end-to-end scene of the whole thing). Later chapters zoom into the parts that matter most. "}Order chapters so each builds on the previous ones.
 3. For each chapter, plan which scenes (animated diagrams of something moving: a request, a message, data, a signal) would make it click.
-
+${args.broad ? broadPlanRules(args.guide) : ""}
 Return JSON:
 {
   "title": "a short book title, 2 to 6 words, not the question itself",
@@ -172,6 +200,10 @@ export function chapterPrompt(args: {
   repo: boolean;
   /** For a walkthrough of a coding-agent session: the agent's name. */
   session?: string;
+  /** A broad request: write a deeper, practitioner's chapter. */
+  broad?: boolean;
+  /** Step by step: this chapter is one step of a guide followed in order. */
+  guide?: boolean;
 }): string {
   return `You are writing chapter ${args.chapterIndex + 1} of ${args.chapterCount} of the book "${args.bookTitle}".
 ${readerLine(args.level, args.knows, args.language)}
@@ -185,13 +217,25 @@ ${args.chapter}
 SOURCES you may cite (cite as [s1] in markdown, and in scene step refs):
 ${args.sources}
 ${args.session ? `\nThis book is a walkthrough of a ${args.session} session; the SOURCES above include its transcript.\n${SESSION_RULES}\n` : ""}${args.repo ? "\nThis book is about a code repository. Read the files you need with your tools before writing. Code refs and file paths must be exact (real file, real line numbers you have read). Prefer showing real code with a ref over illustrations.\n" : ""}
-Write the chapter: 900 to 1800 words of markdown in total, plus at least one scene (two if the chapter covers two processes), one or two callouts, and exactly one quiz at the end. Interleave: introduce with markdown, then the scene right where the process is described, then markdown that unpacks what the reader just watched.
+${args.broad ? broadChapterRules(args.chapterIndex, args.guide) : "Write the chapter: 900 to 1800 words of markdown in total, plus at least one scene (two if the chapter covers two processes), one or two callouts, and exactly one quiz at the end. Interleave: introduce with markdown, then the scene right where the process is described, then markdown that unpacks what the reader just watched."}
 
 ${BLOCK_RULES}
 
 ${SCENE_RULES}
 
 Return JSON: {"summary":"two sentences: what this chapter explains","blocks":[ ... ]}`;
+}
+
+/** Writing rules for a chapter of a broad book: the depth of a good engineering book chapter. */
+function broadChapterRules(index: number, guide?: boolean): string {
+  return `This book answers a broad request, so the chapter must have the depth of a good engineering book chapter that a practitioner can build from. Write 1800 to 3000 words of markdown in total, organised as 4 to 6 sections, each under its own ### heading. Across the sections, cover what applies:
+- The components: what each one is, what it is responsible for, and real products or open-source projects that fill the role.
+- Decisions and trade-offs: the real options, when to pick which, what each costs. A small markdown table comparing options is welcome.
+- A worked example with concrete, consistent values (one tenant, one user, one request) that runs through the chapter.
+- Code, config, a schema or a policy where a practitioner would write one (a code block, short and realistic, marked as an illustration).
+- Failure modes: what goes wrong in production, how you notice, how you contain it.
+${guide ? `- It is step ${index + 1} of a guide followed in order: open with one or two sentences on what is in place from the earlier steps and what this step adds; give the work as numbered actions where the reader acts; end with a short "### What you have now" section and what the next step adds.` : "- End with a short checklist of the decisions the reader must make, as a markdown list."}
+Include at least one scene (two when the chapter describes two processes), one or two callouts (the key insight, a common mistake), and exactly one quiz at the end. Cite sources inline [s1] for every fact that is not common knowledge. Interleave: put each scene right where its process is described, then unpack what the reader just watched.`;
 }
 
 /** Extra instruction per quick action on a follow-up question. */

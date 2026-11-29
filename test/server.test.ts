@@ -431,5 +431,77 @@ describe("keeping a knowledge base (bug bash regressions)", () => {
     });
     expect((await call("GET", `/api/books/${id}`)).data.book.title).toBe("How login works");
   });
-});
 
+  it("writes a broad request as a whole step-by-step book at once, opening with the overview diagram", async () => {
+    const created = await call("POST", "/api/books", { mode: "topic", prompt: "how to design an enterprise agent system, walk me through it step by step", level: "intermediate" });
+    expect(created.data.book.depth).toBe("full");
+    const book = await ready(created.data.book.id);
+    expect([book.broad, book.guide]).toEqual([true, true]);
+    expect(book.chapters.map((c: any) => [c.kind ?? "chapter", c.status])).toEqual([["lead", "done"], ["chapter", "done"], ["chapter", "done"]]);
+    expect(book.progress[0].text).toContain("step-by-step guide");
+
+    const narrow = await call("POST", "/api/books", { mode: "topic", prompt: "How does TLS work?", level: "intermediate" });
+    expect(narrow.data.book.depth).toBe("quick");
+    expect((await ready(narrow.data.book.id)).chapters.map((c: any) => c.kind)).toEqual(["lead"]);
+  });
+
+  it("keeps writing a broad book when its overview diagram fails", async () => {
+    const book = await withReply("wants to SEE how this works", async () => ({ text: "not json at all", costUsd: 0 }), async () => {
+      const created = await call("POST", "/api/books", { mode: "topic", prompt: "teach me how to build a search engine", level: "intermediate" });
+      return ready(created.data.book.id);
+    });
+    expect(book.chapters.filter((c: any) => c.status === "done").length).toBe(2);
+    expect(book.progress.some((p: any) => p.text.startsWith("Skipped the overview diagram"))).toBe(true);
+  });
+
+  it("lets the reader rename, drop and add chapters while the book is written, and add one to a finished book", async () => {
+    const original = mockProvider.complete.bind(mockProvider);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const written: string[] = [];
+    const book = await withReply(
+      "You are writing chapter",
+      async (o) => {
+        await gate;
+        written.push(/YOUR CHAPTER:\n(.*)/.exec(o.prompt)?.[1] ?? "");
+        return original(o);
+      },
+      async () => {
+        const id = await newBook("outline edits");
+        const planned = await until(async () => {
+          const b = (await call("GET", `/api/books/${id}`)).data.book;
+          return b.chapters.length === 2 && b.chapters.every((c: any) => c.status === "writing") ? b : undefined;
+        });
+        const added = (await call("POST", `/api/books/${id}/chapters`, { title: "Cost control", goal: "Budget each tenant" })).data.book;
+        const extra = (await call("POST", `/api/books/${id}/chapters`, { title: "Drop me", after: planned.chapters[0].id })).data.book;
+        expect(extra.chapters.map((c: any) => c.title)).toEqual(["The big picture", "Drop me", "Sessions and cookies", "Cost control"]);
+        const cost = added.chapters[2];
+        const renamed = (await call("PATCH", `/api/books/${id}/chapters/${cost.id}`, { title: "Cost control and budgets" })).data.book;
+        expect(renamed.chapters.find((c: any) => c.id === cost.id).plan).toContain("Title: Cost control and budgets");
+        const dropId = extra.chapters[1].id;
+        expect((await call("DELETE", `/api/books/${id}/chapters/${dropId}`)).data.book.chapters.length).toBe(3);
+        expect((await call("POST", `/api/books/${id}/chapters`, { title: "  " })).status).toBe(409);
+        release();
+        return ready(id);
+      },
+    );
+    expect(book.chapters.map((c: any) => [c.title, c.status])).toEqual([
+      ["The big picture", "done"],
+      ["Sessions and cookies", "done"],
+      ["Cost control and budgets", "done"],
+    ]);
+    expect(written).toContain("Title: Cost control and budgets");
+    expect(written.some((w) => w.includes("Drop me"))).toBe(false);
+    expect((await call("DELETE", `/api/books/${book.id}/chapters/${book.chapters[0].id}`)).status).toBe(409);
+
+    const more = await call("POST", `/api/books/${book.id}/chapters`, { title: "Rollout" });
+    expect(more.data.book.status).toBe("writing");
+    const after = await ready(book.id);
+    expect(after.chapters.map((c: any) => c.title).at(-1)).toBe("Rollout");
+    expect(after.chapters.at(-1).status).toBe("done");
+
+    const quick = await newBook("a quick one", "quick");
+    await ready(quick);
+    expect((await call("POST", `/api/books/${quick}/chapters`, { title: "More" })).status).toBe(409);
+  });
+});

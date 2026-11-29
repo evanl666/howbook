@@ -338,6 +338,10 @@ export const Book = z.object({
   provider: z.string(),
   /** quick: only the lead diagram so far; full: a book of chapters (grown from quick, or made whole). */
   depth: z.enum(["quick", "full"]).default("full"),
+  /** A broad request ("how to design X") written as a whole book at once, with deeper chapters. */
+  broad: z.boolean().optional(),
+  /** A guide the reader follows in order: each chapter is one step that builds on the last. */
+  guide: z.boolean().optional(),
   /** For diagram mode: what the diagram was imported from. */
   origin: FlowOrigin.optional(),
   session: SessionRef.optional(),
