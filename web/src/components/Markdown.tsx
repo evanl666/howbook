@@ -16,7 +16,8 @@ export interface MdContext {
 
 export const MdContext = React.createContext<MdContext>({ sources: [], glossary: [] });
 
-const CITE = /\[([a-z]{1,2}\d{1,3})\]/g;
+/** `[s3]`, `[c12]`, or a session step like `[e214]` (long sessions run to thousands of steps). */
+const CITE = /\[([a-z]{1,2}\d{1,5})\]/g;
 /** Terms shorter than this match too much ordinary text to be worth underlining. */
 const MIN_TERM_CHARS = 3;
 
@@ -150,6 +151,7 @@ export function Cite({ id }: { id: string }) {
   const i = sources.findIndex((s) => s.id === id);
   const s = sources[i];
   if (!s) return null;
+  if (s.kind === "session") return <StepCite source={s} />;
   const label = s.kind === "user" ? "yours" : String(i + 1);
   const title = [s.title, s.publisher].filter(Boolean).join(" · ");
   return s.url ? (
@@ -159,6 +161,27 @@ export function Cite({ id }: { id: string }) {
   ) : (
     <span className="cite" title={`${title}${s.excerpt ? `\n\n${s.excerpt}` : ""}`}>
       {label}
+    </span>
+  );
+}
+
+/** A citation of one step in an agent session: its number, and on click what the agent did there. */
+function StepCite({ source }: { source: schema.Source }) {
+  const [open, setOpen] = React.useState(false);
+  return (
+    <span className="cite-wrap">
+      <button className="cite step" onClick={() => setOpen((x) => !x)} title={source.title} aria-expanded={open}>
+        #{source.id.slice(1)}
+      </button>
+      {open && (
+        <>
+          <span className="pop-shade" onClick={() => setOpen(false)} />
+          <span className="step-pop" role="dialog" aria-label={source.title}>
+            <span className="t">{source.title}</span>
+            {source.excerpt && <span className="x">{source.excerpt}</span>}
+          </span>
+        </>
+      )}
     </span>
   );
 }

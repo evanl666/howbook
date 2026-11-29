@@ -41,7 +41,7 @@ export interface Provider {
   complete(options: CompleteOptions): Promise<CompleteResult>;
 }
 
-export type ProviderId = "claude-cli" | "codex-cli" | "anthropic" | "openai" | "mock";
+export type ProviderId = "claude-cli" | "codex-cli" | "copilot-cli" | "anthropic" | "openai" | "mock";
 
 /** A model call can take minutes when it researches; past this it is treated as stuck. */
 export const CALL_TIMEOUT_MS = 12 * 60 * 1000;

@@ -162,6 +162,8 @@ export const Chapter = z.object({
   status: ChapterStatus,
   error: z.string().optional(),
   blocks: z.array(Block),
+  /** "lead": the opening diagram and its short explanation, shown big above the chapters. */
+  kind: z.enum(["lead"]).optional(),
 });
 export type Chapter = z.infer<typeof Chapter>;
 
@@ -212,13 +214,69 @@ export const Thread = z.object({
 });
 export type Thread = z.infer<typeof Thread>;
 
-export const BookMode = z.enum(["topic", "repo", "text"]);
+/** How the reader asked to change one part: replace it (expand, simpler, fix, custom) or add after it (example, diagram). */
+export const RefineAction = z.enum(["expand", "simpler", "example", "diagram", "fix", "custom"]);
+export type RefineAction = z.infer<typeof RefineAction>;
+
+/** A chapter as it was before a change, so every change can be undone. */
+export const Version = z.object({
+  id: z.string(),
+  at: z.string(),
+  /** What the change was, e.g. "Simpler: How a token is checked". */
+  label: z.string(),
+  chapterId: z.string(),
+  title: z.string(),
+  blocks: z.array(Block),
+  /** What the model said it changed, shown with Undo. */
+  summary: z.string().optional(),
+});
+export type Version = z.infer<typeof Version>;
+
+/** A part of the book a model is changing right now. */
+export const Revising = z.object({ chapterId: z.string(), blockId: z.string().optional(), label: z.string(), at: z.string(), error: z.string().optional() });
+export type Revising = z.infer<typeof Revising>;
+
+export const FlowOrigin = z.enum(["ai", "mermaid", "har", "otel", "json"]);
+export type FlowOrigin = z.infer<typeof FlowOrigin>;
+
+/** topic: a question; text: pasted material; repo: a code folder; session: a coding-agent session; diagram: imported Mermaid or a trace. */
+export const BookMode = z.enum(["topic", "repo", "text", "session", "diagram"]);
 export type BookMode = z.infer<typeof BookMode>;
 
 export const Level = z.enum(["beginner", "intermediate", "expert"]);
 export type Level = z.infer<typeof Level>;
 
 export const BookStatus = z.enum(["researching", "writing", "ready", "error"]);
+
+export const AgentKind = z.enum(["claude", "codex", "copilot"]);
+export type AgentKind = z.infer<typeof AgentKind>;
+
+/** The coding-agent session a walkthrough is about. */
+export const SessionRef = z.object({
+  agent: AgentKind,
+  id: z.string(),
+  file: z.string(),
+  cwd: z.string().default(""),
+  title: z.string(),
+  startedAt: z.string().default(""),
+  steps: z.number().int().nonnegative(),
+  filesWritten: z.array(z.string()).default([]),
+});
+export type SessionRef = z.infer<typeof SessionRef>;
+
+/** A session as the picker lists it. */
+export interface SessionListItem {
+  agent: AgentKind;
+  id: string;
+  file: string;
+  cwd: string;
+  title: string;
+  startedAt: string;
+  updatedAt: string;
+  steps: number;
+  more?: boolean;
+  bytes: number;
+}
 
 export const Book = z.object({
   id: z.string(),
@@ -236,6 +294,11 @@ export const Book = z.object({
   /** Text the reader pasted (text mode), kept whole for rewrites and follow-ups. */
   material: z.string().optional(),
   provider: z.string(),
+  /** quick: only the lead diagram so far; full: a book of chapters (grown from quick, or made whole). */
+  depth: z.enum(["quick", "full"]).default("full"),
+  /** For diagram mode: what the diagram was imported from. */
+  origin: FlowOrigin.optional(),
+  session: SessionRef.optional(),
   repo: z.object({ root: z.string(), name: z.string(), head: z.string().optional() }).optional(),
   status: BookStatus,
   progress: z.array(z.object({ at: z.string(), text: z.string() })).default([]),
@@ -245,6 +308,11 @@ export const Book = z.object({
   chapters: z.array(Chapter).default([]),
   notes: z.array(Note).default([]),
   threads: z.array(Thread).default([]),
+  /** Blocks the reader marked as good: chapter rewrites keep them word for word. */
+  kept: z.array(z.string()).default([]),
+  /** Earlier versions of changed chapters, newest last. */
+  versions: z.array(Version).default([]),
+  revising: z.array(Revising).default([]),
   costUsd: z.number().default(0),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -254,8 +322,8 @@ export type Book = z.infer<typeof Book>;
 /** What the library lists without loading every chapter. */
 export type BookSummary = Pick<
   Book,
-  "id" | "title" | "subtitle" | "mode" | "status" | "createdAt" | "updatedAt" | "level"
-> & { chapterCount: number; sceneCount: number; noteCount: number; laterCount: number };
+  "id" | "title" | "subtitle" | "mode" | "status" | "createdAt" | "updatedAt" | "level" | "depth"
+> & { agent?: AgentKind; chapterCount: number; sceneCount: number; noteCount: number; laterCount: number };
 
 /** Server-sent progress while a book or an answer is generated. */
 export type ProgressEvent =
@@ -264,8 +332,6 @@ export type ProgressEvent =
   | { type: "done" }
   | { type: "error"; message: string };
 
-export const FlowOrigin = z.enum(["ai", "mermaid", "har", "otel", "json"]);
-export type FlowOrigin = z.infer<typeof FlowOrigin>;
 
 /** A Flow: one playable scene on its own, made from a question, a Mermaid diagram or a real trace. */
 export const Flow = z.object({

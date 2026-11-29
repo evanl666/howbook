@@ -47,6 +47,8 @@ export interface ScenePlayerProps {
   /** Hide the title row (when the page already shows it). */
   hideTitle?: boolean;
   onAskStep?: (step: schema.Step) => void;
+  /** Change or fix this step (with AI or by hand). */
+  onChangeStep?: (step: schema.Step) => void;
   onOpenCode?: (ref: { file: string; startLine: number; endLine: number }) => void;
   share?: ShareAction[];
   /** Called with a short line to show the reader (e.g. "GIF saved"). */
@@ -555,6 +557,12 @@ export function ScenePlayer(props: ScenePlayerProps) {
                 <button className="text" onClick={() => props.onAskStep!(step)} title="Ask a question about this step">
                   <Icon name="message" />
                   Ask
+                </button>
+              )}
+              {props.onChangeStep && (
+                <button className="text" onClick={() => props.onChangeStep!(step)} title="Change or fix this step">
+                  <Icon name="wand" />
+                  Change
                 </button>
               )}
             </div>

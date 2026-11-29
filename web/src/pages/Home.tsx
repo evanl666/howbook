@@ -1,65 +1,193 @@
 import * as React from "react";
+import * as look from "../../../src/shared/look";
+import type * as schema from "../../../src/shared/schema";
 import * as api from "../lib/api";
 import * as router from "../lib/router";
 import * as toastLib from "../lib/toast";
 import { Icon } from "../components/Icon";
-
-type Mode = "flow" | "book";
-type FlowSource = "ai" | "mermaid" | "trace";
-type BookSource = "topic" | "text" | "repo";
 
 interface Example {
   name: string;
   kind: "flow" | "book";
   title: string;
   description: string;
+  agent?: schema.AgentKind;
 }
 
-const MERMAID_SAMPLE = `sequenceDiagram
-  actor User
-  participant App as Web app
-  participant API
-  participant DB as Database
-  User->>App: Click "Sign in"
-  App->>API: POST /login
-  API->>DB: Find user by email
-  DB-->>API: User row
-  alt wrong password
-    API-->>App: 401 Unauthorized
-  else password ok
-    API-->>App: 200 + session cookie
-    App-->>User: Dashboard
-  end`;
+/** What the box is about besides the typed text. */
+type Attachment =
+  | { kind: "session"; session: schema.SessionListItem }
+  | { kind: "repo"; path: string }
+  | { kind: "trace"; name: string; text: string }
+  | { kind: "pdf"; name: string; data: string };
 
-const FLOW_IDEAS = [
-  "What happens when I type a URL and press Enter?",
-  "How does HTTPS set up a secure connection?",
-  "How does “Sign in with Google” work?",
-  "How does ChatGPT stream an answer word by word?",
-  "How does git push get my code to GitHub?",
+type Kind = "session" | "repo" | "trace" | "pdf" | "mermaid" | "material" | "github" | "link" | "folder" | "sessionFile" | "question";
+
+/** Text this long reads as material to learn from, not a question. */
+const LONG_TEXT_CHARS = 600;
+/** Recent sessions shown on the home page; the picker has the rest. */
+const RECENT_SESSIONS = 3;
+/** Small example tiles under the featured one: one row on a laptop screen. */
+const MORE_EXAMPLES = 4;
+const MERMAID_START = /^\s*(sequenceDiagram|flowchart\s|graph\s)/;
+const GITHUB_REPO = /^(https?:\/\/)?(www\.)?github\.com\/[\w.-]+\/[\w.-]+(\.git)?(\/tree\/[^/\s]+)?\/?$/i;
+const LINK = /^https?:\/\/\S+$/i;
+const LOCAL_PATH = /^(~|\/)[^\n]*$/;
+/** Text files dropped on the box are read in as material, like pasted text. */
+const TEXT_FILE = /\.(md|markdown|txt|rst|adoc)$/i;
+
+const AGENT_FILTERS: { id: "all" | schema.AgentKind; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "claude", label: look.AGENT_LABEL.claude },
+  { id: "codex", label: look.AGENT_LABEL.codex },
+  { id: "copilot", label: look.AGENT_LABEL.copilot },
 ];
-const BOOK_IDEAS = ["How do AI coding agents use tools?", "How does a database index make queries fast?", "How does Kubernetes run my container?", "How does a CPU run a program?"];
 
-const PLACEHOLDER: Record<string, string> = {
-  ai: "How does… work? Ask about any process, protocol or system.",
-  topic: "What do you want to understand? e.g. How do vector databases find similar text?",
-  text: "Paste an article, notes, a spec or a design doc. HowBook will turn it into a book you can play through.",
+/** "3h ago", "Tue", "Nov 2": short enough for a list row. */
+export function when(iso: string): string {
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return "";
+  const mins = Math.round((Date.now() - t) / 60000);
+  if (mins < 60) return `${Math.max(1, mins)}m ago`;
+  if (mins < 24 * 60) return `${Math.round(mins / 60)}h ago`;
+  const d = new Date(t);
+  if (mins < 6 * 24 * 60) return d.toLocaleDateString(undefined, { weekday: "short" });
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function folderName(cwd: string): string {
+  return cwd.split("/").filter(Boolean).pop() ?? cwd;
+}
+
+/** What the box will make from its text alone, so the reader never has to pick a mode. */
+export function detect(text: string): Kind {
+  const t = text.trim();
+  if (MERMAID_START.test(t)) return "mermaid";
+  if (GITHUB_REPO.test(t)) return "github";
+  if (LINK.test(t)) return "link";
+  if (LOCAL_PATH.test(t)) return /\.jsonl$/i.test(t) ? "sessionFile" : "folder";
+  if (t.length >= LONG_TEXT_CHARS) return "material";
+  return "question";
+}
+
+/** What each kind of input becomes, in one line under the box. */
+const HINT: Record<Kind, string> = {
+  session: "Walks through what the agent did, step by step, each claim linked to the session.",
+  sessionFile: "An agent session log: walks through what the agent did.",
+  repo: "Reads the code, its git history, and agent sessions recorded there.",
+  folder: "A folder: reads the code, its git history, and agent sessions recorded there.",
+  github: "A GitHub repo: clones it, then explains how it works.",
+  link: "A link: reads the article or PDF, then explains it with diagrams.",
+  pdf: "Reads the PDF, then explains it with diagrams.",
+  trace: "Replays the real request. No model needed.",
+  mermaid: "Mermaid diagram: plays right away. No model needed.",
+  material: "Your text: explained with diagrams. ⌘↩ to send.",
+  question: "",
 };
 
-/** The home page: one box to ask, plus examples and recent work. */
+/** One click shows what the box takes: each fills it with a real example. */
+const WAYS: { label: string; icon: string; fill?: string; action?: "session" | "file" }[] = [
+  { label: "How an agent built it", icon: "terminal", action: "session" },
+  { label: "Ask a question", icon: "message", fill: "How does Claude Code decide which tool to call next?" },
+  { label: "A GitHub repo", icon: "code", fill: "https://github.com/karpathy/nanoGPT" },
+  { label: "An article link", icon: "link", fill: "https://www.anthropic.com/engineering/building-effective-agents" },
+  { label: "A PDF or notes", icon: "file", action: "file" },
+];
+
+function base64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let out = "";
+  // Chunks keep String.fromCharCode under the engine's argument limit.
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) out += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  return btoa(out);
+}
+
+/** One coding-agent session as a row: who, what, where, when. */
+export function SessionRow({ s, onPick, action }: { s: schema.SessionListItem; onPick: () => void; action?: string }) {
+  return (
+    <button className="session-row" onClick={onPick} title={s.cwd}>
+      <span className={`agent-badge ${s.agent}`}>
+        <Icon name="terminal" size={13} />
+        {look.AGENT_LABEL[s.agent]}
+      </span>
+      <span className="st">{s.title}</span>
+      <span className="sm">
+        {folderName(s.cwd)} · {s.steps}
+        {s.more ? "+" : ""} steps · {when(s.updatedAt)}
+      </span>
+      {action && <span className="go">{action}</span>}
+    </button>
+  );
+}
+
+function SessionPicker({ onPick, onClose }: { onPick: (s: schema.SessionListItem) => void; onClose: () => void }) {
+  const list = api.useFetch<{ sessions: schema.SessionListItem[] }>("/api/sessions");
+  const [agent, setAgent] = React.useState<"all" | schema.AgentKind>("all");
+  const [q, setQ] = React.useState("");
+  const all = list.data?.sessions ?? [];
+  const shown = all.filter((s) => (agent === "all" || s.agent === agent) && `${s.title} ${s.cwd}`.toLowerCase().includes(q.toLowerCase()));
+  React.useEffect(() => {
+    const h = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [onClose]);
+  return (
+    <div className="modal-back" onClick={onClose}>
+      <div className="picker" role="dialog" aria-label="Pick an agent session" onClick={(e) => e.stopPropagation()}>
+        <div className="picker-head">
+          <b>Learn from an agent session</b>
+          <span className="small muted">Sessions Claude Code, Codex and GitHub Copilot CLI saved on this computer.</span>
+          <button className="icon modal-x" onClick={onClose} aria-label="Close">
+            <Icon name="x" />
+          </button>
+        </div>
+        <div className="picker-tools">
+          <div className="switch small">
+            {AGENT_FILTERS.map((f) => (
+              <button key={f.id} className={agent === f.id ? "on" : ""} onClick={() => setAgent(f.id)}>
+                {f.label}
+                {f.id !== "all" && <span className="muted"> {all.filter((s) => s.agent === f.id).length}</span>}
+              </button>
+            ))}
+          </div>
+          <input className="field" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter by task or folder" autoFocus aria-label="Filter sessions" />
+        </div>
+        <div className="picker-list">
+          {list.error && <div className="error-line">{list.error}</div>}
+          {!list.data && !list.error && (
+            <div className="row muted small" style={{ padding: 16 }}>
+              <span className="spinner" style={{ width: 14, height: 14 }} />
+              Looking for sessions…
+            </div>
+          )}
+          {list.data && shown.length === 0 && (
+            <div className="empty-side" style={{ padding: 16 }}>
+              {all.length ? "Nothing matches." : "No sessions found. Run Claude Code, Codex or Copilot CLI in a project, then come back."}
+            </div>
+          )}
+          {shown.map((s) => (
+            <SessionRow key={s.file} s={s} onPick={() => onPick(s)} />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** "Claude Code (signed-in CLI)" → "Claude Code": the picker stays narrow and the full label is its tooltip. */
+function shortLabel(label: string): string {
+  return label.replace(/\s*\([^)]*\)\s*$/, "");
+}
+
+/** The home page: one box for anything you want to understand, then examples and your own agent sessions. */
 export function Home() {
   const toast = toastLib.useToast();
-  const [mode, setMode] = React.useState<Mode>("flow");
-  const [flowSource, setFlowSource] = React.useState<FlowSource>("ai");
-  const [bookSource, setBookSource] = React.useState<BookSource>("topic");
   const [text, setText] = React.useState("");
-  const [mermaid, setMermaid] = React.useState(MERMAID_SAMPLE);
-  const [focus, setFocus] = React.useState("");
-  const [repo, setRepo] = React.useState("");
-  const [trace, setTrace] = React.useState<{ name: string; text: string } | null>(null);
+  const [attach, setAttach] = React.useState<Attachment | null>(null);
+  const [picking, setPicking] = React.useState(false);
   const [over, setOver] = React.useState(false);
   const [level, setLevel] = React.useState("intermediate");
-  const [length, setLength] = React.useState("standard");
   const [language, setLanguage] = React.useState("auto");
   const [web, setWeb] = React.useState(true);
   const [provider, setProvider] = React.useState("");
@@ -67,65 +195,67 @@ export function Home() {
   const [error, setError] = React.useState("");
   const providers = api.useFetch<{ providers: api.ProviderStatus[] }>("/api/providers");
   const examples = api.useFetch<{ examples: Example[] }>("/api/examples");
+  const recent = api.useFetch<{ sessions: schema.SessionListItem[] }>("/api/sessions");
   const fileRef = React.useRef<HTMLInputElement>(null);
   const areaRef = React.useRef<HTMLTextAreaElement>(null);
 
   const usable = providers.data?.providers.filter((p) => p.ok) ?? [];
-  const needsModel = !(mode === "flow" && flowSource !== "ai");
-  const source = mode === "flow" ? flowSource : bookSource;
+  const kind: Kind = attach?.kind ?? detect(text);
+  const needsModel = kind !== "trace" && kind !== "mermaid";
+  const providerOk = !needsModel || usable.length > 0;
+  const canSend = !sending && providerOk && (attach ? attach.kind !== "repo" || attach.path.trim().length > 0 : text.trim().length > 0);
 
   React.useEffect(() => {
     areaRef.current?.focus();
-  }, [mode, source]);
+  }, [attach?.kind]);
 
-  const canSend =
-    !sending &&
-    (mode === "flow"
-      ? flowSource === "ai"
-        ? text.trim().length > 0
-        : flowSource === "mermaid"
-          ? mermaid.trim().length > 0
-          : trace !== null
-      : bookSource === "repo"
-        ? repo.trim().length > 0
-        : text.trim().length > 0);
+  const pickSession = (s: schema.SessionListItem) => {
+    setAttach({ kind: "session", session: s });
+    setPicking(false);
+    areaRef.current?.focus();
+  };
+
+  const readFile = async (file: File | undefined) => {
+    if (!file) return;
+    if (/\.pdf$/i.test(file.name) || file.type === "application/pdf") setAttach({ kind: "pdf", name: file.name, data: base64(await file.arrayBuffer()) });
+    else if (TEXT_FILE.test(file.name)) setText(await file.text());
+    else setAttach({ kind: "trace", name: file.name, text: await file.text() });
+    areaRef.current?.focus();
+  };
 
   const send = async () => {
     if (!canSend) return;
     setSending(true);
     setError("");
     const common = { level, language, provider: provider || undefined };
+    const body =
+      attach?.kind === "session"
+        ? { mode: "session", sessionFile: attach.session.file, sessionAgent: attach.session.agent, prompt: text, ...common }
+        : attach?.kind === "repo"
+          ? { mode: "repo", repoRoot: attach.path.trim(), prompt: text, ...common }
+          : attach?.kind === "trace"
+            ? { mode: "diagram", diagram: { format: "trace", text: attach.text }, prompt: text, language }
+            : attach?.kind === "pdf"
+              ? { mode: "text", pdf: { name: attach.name, data: attach.data }, prompt: text, web, ...common }
+              : kind === "mermaid"
+                ? { mode: "diagram", diagram: { format: "mermaid", text }, language }
+                : kind === "github" || kind === "folder"
+                  ? { mode: "repo", repoRoot: text.trim(), ...common }
+                  : kind === "sessionFile"
+                    ? { mode: "session", sessionFile: text.trim(), ...common }
+                    : kind === "link"
+                      ? { mode: "text", url: text.trim(), web, ...common }
+                      : kind === "material"
+                        ? { mode: "text", material: text, web, ...common }
+                        : { mode: "topic", prompt: text, web, ...common };
     try {
-      if (mode === "flow") {
-        const body =
-          flowSource === "ai"
-            ? { kind: "ai", text, web, ...common }
-            : flowSource === "mermaid"
-              ? { kind: "mermaid", text: mermaid }
-              : { kind: "trace", text: trace!.text };
-        const { flow } = await api.post<{ flow: { id: string } }>("/api/flows", body);
-        api.libraryChanged();
-        router.navigate(`/flow/${flow.id}`);
-      } else {
-        const body =
-          bookSource === "topic"
-            ? { mode: "topic", prompt: text, web, length, ...common }
-            : bookSource === "text"
-              ? { mode: "text", prompt: focus, material: text, web, length, ...common }
-              : { mode: "repo", prompt: focus, repoRoot: repo.trim(), web: false, length, ...common };
-        const { book } = await api.post<{ book: { id: string } }>("/api/books", body);
-        api.libraryChanged();
-        router.navigate(`/book/${book.id}`);
-      }
+      const { book } = await api.post<{ book: { id: string } }>("/api/books", body);
+      api.libraryChanged();
+      router.navigate(`/book/${book.id}`);
     } catch (e) {
       setError((e as Error).message);
       setSending(false);
     }
-  };
-
-  const readTrace = async (file: File | undefined) => {
-    if (!file) return;
-    setTrace({ name: file.name, text: await file.text() });
   };
 
   const openExample = async (ex: Example) => {
@@ -139,113 +269,96 @@ export function Home() {
   };
 
   const onKey = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey || (!e.shiftKey && mode === "flow" && flowSource === "ai") || (!e.shiftKey && mode === "book" && bookSource === "topic"))) {
-      e.preventDefault();
-      void send();
+    if (e.key !== "Enter" || e.shiftKey) return;
+    if (kind === "mermaid" || kind === "material") {
+      if (!(e.metaKey || e.ctrlKey)) return;
     }
+    e.preventDefault();
+    void send();
   };
 
-  const ideas = mode === "flow" ? FLOW_IDEAS : BOOK_IDEAS;
-  const showIdeas = (mode === "flow" && flowSource === "ai") || (mode === "book" && bookSource === "topic");
-  const providerOk = !needsModel || usable.length > 0;
+  const placeholder =
+    attach?.kind === "session"
+      ? "Anything to focus on? e.g. why it wrote the tests first (optional)"
+      : attach?.kind === "repo"
+        ? "What should it explain? e.g. how a request goes from route to database (optional)"
+        : attach?.kind === "pdf"
+          ? "What do you want from it? (optional)"
+          : attach?.kind === "trace"
+            ? "What was this request? (optional)"
+            : "Ask how something works, or paste a GitHub repo, a link, notes or a Mermaid diagram.";
+  const hint = HINT[kind];
+  const exList = examples.data?.examples ?? [];
+  const featured = exList.find((e) => e.agent);
+  const more = exList.filter((e) => e !== featured).slice(0, MORE_EXAMPLES);
+  const sessions = recent.data?.sessions.slice(0, RECENT_SESSIONS) ?? [];
 
   return (
     <div className="home">
-      <h1>See how it works.</h1>
-      <p className="lede">Ask about anything. Get diagrams you can play step by step, and a book you can question line by line.</p>
+      <h1>See how it was built.</h1>
+      <p className="lede">Pick a Claude Code, Codex or Copilot session and watch what the agent did, step by step. Or ask anything, give a repo or an article. You get a diagram you can play, then a book you can question line by line.</p>
 
-      <div className="composer">
-        <div className="top">
-          <div className="switch" role="tablist">
-            <button className={mode === "flow" ? "on" : ""} onClick={() => setMode("flow")} role="tab" aria-selected={mode === "flow"}>
-              <Icon name="workflow" size={14} />
-              Flow
-            </button>
-            <button className={mode === "book" ? "on" : ""} onClick={() => setMode("book")} role="tab" aria-selected={mode === "book"}>
-              <Icon name="book" size={14} />
-              Book
-            </button>
-          </div>
-          <span className="small muted">{mode === "flow" ? "One playable diagram, in a minute or two." : "Chapters with diagrams, notes and questions, in a few minutes."}</span>
-          <span className="spacer" />
-          <div className="switch small">
-            {mode === "flow" ? (
+      <div
+        className={`composer${over ? " over" : ""}`}
+        onDragOver={(e) => (e.preventDefault(), setOver(true))}
+        onDragLeave={() => setOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setOver(false);
+          void readFile(e.dataTransfer.files[0]);
+        }}
+      >
+        {attach && (
+          <div className="attached">
+            {attach.kind === "session" ? (
               <>
-                <button className={flowSource === "ai" ? "on" : ""} onClick={() => setFlowSource("ai")}>
-                  Ask
-                </button>
-                <button className={flowSource === "mermaid" ? "on" : ""} onClick={() => setFlowSource("mermaid")}>
-                  Mermaid
-                </button>
-                <button className={flowSource === "trace" ? "on" : ""} onClick={() => setFlowSource("trace")}>
-                  Trace
-                </button>
+                <span className={`agent-badge ${attach.session.agent}`}>
+                  <Icon name="terminal" size={13} />
+                  {look.AGENT_LABEL[attach.session.agent]}
+                </span>
+                <span className="at">{attach.session.title}</span>
+                <span className="small muted">
+                  {folderName(attach.session.cwd)} · {attach.session.steps} steps
+                </span>
+              </>
+            ) : attach.kind === "repo" ? (
+              <>
+                <Icon name="folder" size={14} className="muted" />
+                <input
+                  className="at-input"
+                  value={attach.path}
+                  onChange={(e) => setAttach({ kind: "repo", path: e.target.value })}
+                  placeholder="/path/to/a/repository on this computer"
+                  spellCheck={false}
+                  autoFocus
+                  aria-label="Repository folder"
+                />
               </>
             ) : (
               <>
-                <button className={bookSource === "topic" ? "on" : ""} onClick={() => setBookSource("topic")}>
-                  Topic
-                </button>
-                <button className={bookSource === "text" ? "on" : ""} onClick={() => setBookSource("text")}>
-                  My text
-                </button>
-                <button className={bookSource === "repo" ? "on" : ""} onClick={() => setBookSource("repo")}>
-                  Code repo
-                </button>
+                <Icon name={attach.kind === "pdf" ? "file" : "clock"} size={14} className="muted" />
+                <span className="at">{attach.name}</span>
+                <span className="small muted">{attach.kind === "pdf" ? "PDF" : "trace · stays on your computer"}</span>
               </>
             )}
+            <button className="icon" onClick={() => setAttach(null)} aria-label="Remove" title="Remove">
+              <Icon name="x" size={14} />
+            </button>
           </div>
-        </div>
-
-        {mode === "flow" && flowSource === "mermaid" ? (
-          <textarea ref={areaRef} className="code" value={mermaid} onChange={(e) => setMermaid(e.target.value)} onKeyDown={onKey} spellCheck={false} aria-label="Mermaid diagram" rows={12} />
-        ) : mode === "flow" && flowSource === "trace" ? (
-          <div
-            className={`drop${over ? " over" : ""}`}
-            onDragOver={(e) => (e.preventDefault(), setOver(true))}
-            onDragLeave={() => setOver(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setOver(false);
-              void readTrace(e.dataTransfer.files[0]);
-            }}
-            onClick={() => fileRef.current?.click()}
-            role="button"
-            tabIndex={0}
-          >
-            <input ref={fileRef} type="file" accept=".har,.json,application/json" hidden onChange={(e) => void readTrace(e.target.files?.[0])} />
-            <Icon name="upload" size={20} />
-            <div style={{ marginTop: 6 }}>{trace ? <b style={{ color: "var(--text)" }}>{trace.name}</b> : "Drop a HAR file or an OpenTelemetry / Jaeger trace (JSON)"}</div>
-            <div className="small" style={{ marginTop: 2 }}>
-              {trace ? "Ready to replay. It stays on your computer." : "Save one from your browser's Network tab (Export HAR), or from Jaeger, Tempo or any OTLP exporter."}
-            </div>
-          </div>
-        ) : mode === "book" && bookSource === "repo" ? (
-          <div style={{ padding: "12px 16px 4px", display: "grid", gap: 8 }}>
-            <input ref={areaRef as unknown as React.Ref<HTMLInputElement>} className="field" value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="/path/to/a/repository on this computer" spellCheck={false} onKeyDown={onKey} />
-            <input className="field" value={focus} onChange={(e) => setFocus(e.target.value)} placeholder="What should it explain? e.g. How a request is handled, from route to database (optional)" onKeyDown={onKey} />
-            <div className="small muted">Reads the code, its git history, and any Claude Code or Codex sessions recorded for it. Nothing leaves your computer except what the model reads.</div>
-          </div>
-        ) : (
-          <>
-            <textarea
-              ref={areaRef}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={onKey}
-              placeholder={PLACEHOLDER[mode === "flow" ? "ai" : bookSource]}
-              rows={mode === "book" && bookSource === "text" ? 8 : 2}
-              aria-label="Your question"
-            />
-            {mode === "book" && bookSource === "text" && (
-              <div style={{ padding: "0 16px 4px" }}>
-                <input className="field" value={focus} onChange={(e) => setFocus(e.target.value)} placeholder="What should the book focus on? (optional)" />
-              </div>
-            )}
-          </>
         )}
-
+        <textarea
+          ref={areaRef}
+          className={kind === "mermaid" ? "code" : ""}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={onKey}
+          placeholder={placeholder}
+          rows={kind === "mermaid" || kind === "material" ? 8 : 2}
+          aria-label="What do you want to understand?"
+        />
+        <input ref={fileRef} type="file" accept=".pdf,.har,.json,.md,.markdown,.txt,application/pdf,application/json,text/plain" hidden onChange={(e) => (void readFile(e.target.files?.[0]), (e.target.value = ""))} />
         <div className="bottom">
+          <AttachMenu onSession={() => setPicking(true)} onRepo={() => setAttach({ kind: "repo", path: "" })} onFile={() => fileRef.current?.click()} />
           {needsModel && (
             <>
               <label className="opt">
@@ -255,15 +368,6 @@ export function Home() {
                   <option value="expert">Expert</option>
                 </select>
               </label>
-              {mode === "book" && (
-                <label className="opt">
-                  <select value={length} onChange={(e) => setLength(e.target.value)} aria-label="Length">
-                    <option value="short">Short · 3 chapters</option>
-                    <option value="standard">Standard · 5–6 chapters</option>
-                    <option value="deep">Deep · 8–10 chapters</option>
-                  </select>
-                </label>
-              )}
               <label className="opt">
                 <select value={language} onChange={(e) => setLanguage(e.target.value)} aria-label="Language">
                   <option value="auto">Language: as asked</option>
@@ -273,7 +377,7 @@ export function Home() {
                   <option value="Spanish">Español</option>
                 </select>
               </label>
-              {!(mode === "book" && bookSource === "repo") && (
+              {(kind === "question" || kind === "material" || kind === "link" || kind === "pdf") && (
                 <label className="opt" title="Let the model search the web and cite what it finds">
                   <input type="checkbox" checked={web} onChange={(e) => setWeb(e.target.checked)} />
                   <Icon name="globe" size={13} />
@@ -285,8 +389,8 @@ export function Home() {
                   <select value={provider} onChange={(e) => setProvider(e.target.value)} aria-label="Model">
                     <option value="">Model: auto</option>
                     {usable.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.label}
+                      <option key={p.id} value={p.id} title={p.label}>
+                        {shortLabel(p.label)}
                       </option>
                     ))}
                   </select>
@@ -294,9 +398,9 @@ export function Home() {
               )}
             </>
           )}
-          {!needsModel && <span className="small muted">No model needed: this runs on your computer.</span>}
           <span className="spacer" />
-          <button className="send" onClick={() => void send()} disabled={!canSend || !providerOk} aria-label="Make it" title="Make it (Enter)">
+          {hint && <span className="small muted hint">{hint}</span>}
+          <button className="send" onClick={() => void send()} disabled={!canSend} aria-label="Make it" title="Make it (Enter)">
             {sending ? <span className="spinner" style={{ borderTopColor: "var(--bg)", width: 14, height: 14 }} /> : <Icon name="send" />}
           </button>
         </div>
@@ -318,39 +422,121 @@ export function Home() {
           ) : (
             <>
               <span className="dot failed" />
-              No model found. Install and sign in to Claude Code or Codex, or set ANTHROPIC_API_KEY or OPENAI_API_KEY. Mermaid, traces and the examples work without one.
+              No model found. Sign in to Claude Code, Codex or GitHub Copilot CLI, or set ANTHROPIC_API_KEY or OPENAI_API_KEY. Mermaid, traces and the examples work without one.
             </>
           )}
         </div>
       )}
 
-      {showIdeas && (
-        <div className="examples">
-          {ideas.map((q) => (
-            <button key={q} onClick={() => (setText(q), areaRef.current?.focus())}>
-              {q}
-            </button>
+      <div className="ways">
+        {WAYS.map((w) => (
+          <button
+            key={w.label}
+            onClick={() => {
+              if (w.action === "session") setPicking(true);
+              else if (w.action === "file") fileRef.current?.click();
+              else {
+                setAttach(null);
+                setText(w.fill!);
+                areaRef.current?.focus();
+              }
+            }}
+          >
+            <Icon name={w.icon} size={13} />
+            {w.label}
+          </button>
+        ))}
+      </div>
+
+      {(featured || sessions.length > 0) && (
+        <div className="section-title">
+          <Icon name="terminal" size={13} />
+          Learn how an agent built it
+          {sessions.length > 0 && (
+            <>
+              <span className="spacer" />
+              <button className="text small" onClick={() => setPicking(true)}>
+                All sessions
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {featured && (
+        <button className="feature" onClick={() => void openExample(featured)}>
+          <span className="row" style={{ gap: 8 }}>
+            <span className={`agent-badge ${featured.agent}`}>
+              <Icon name="terminal" size={13} />
+              {look.AGENT_LABEL[featured.agent!]}
+            </span>
+            <span className="small muted">Example · opens instantly</span>
+          </span>
+          <span className="ft">{featured.title}</span>
+          <span className="fd">{featured.description}</span>
+          <span className="fgo">
+            Watch the walkthrough
+            <Icon name="arrow" size={14} />
+          </span>
+        </button>
+      )}
+      {sessions.length > 0 && (
+        <div className="session-list">
+          <div className="sl-head small muted">Your recent sessions</div>
+          {sessions.map((s) => (
+            <SessionRow key={s.file} s={s} onPick={() => pickSession(s)} action="Walk me through it" />
           ))}
         </div>
       )}
 
-      {(examples.data?.examples.length ?? 0) > 0 && (
+      {more.length > 0 && (
         <>
           <div className="section-title">
-            <Icon name="kind:model" size={14} />
-            Try one now, no model needed
+            <Icon name="workflow" size={13} />
+            Diagrams to play · no model needed
           </div>
           <div className="tiles">
-            {examples.data!.examples.map((ex) => (
+            {more.map((ex) => (
               <button key={ex.name} className="tile" onClick={() => void openExample(ex)}>
-                <span className="row small muted">
-                  <Icon name={ex.kind === "flow" ? "workflow" : "book"} size={13} />
-                  {ex.kind === "flow" ? "Flow" : "Book"}
-                </span>
                 <span className="t">{ex.title}</span>
                 <span className="d">{ex.description}</span>
               </button>
             ))}
+          </div>
+        </>
+      )}
+
+      {picking && <SessionPicker onPick={pickSession} onClose={() => setPicking(false)} />}
+    </div>
+  );
+}
+
+function AttachMenu({ onSession, onRepo, onFile }: { onSession: () => void; onRepo: () => void; onFile: () => void }) {
+  const [open, setOpen] = React.useState(false);
+  const pick = (f: () => void) => () => (setOpen(false), f());
+  return (
+    <div className="menu-wrap">
+      <button className="icon attach-btn" onClick={() => setOpen((x) => !x)} aria-expanded={open} aria-label="Add a source" title="Learn from a session, code or a trace">
+        <Icon name="plus" />
+      </button>
+      {open && (
+        <>
+          <div style={{ position: "fixed", inset: 0, zIndex: 29 }} onClick={() => setOpen(false)} />
+          <div className="menu left">
+            <button onClick={pick(onSession)}>
+              <Icon name="terminal" />
+              Agent session
+              <span className="hint">Claude Code, Codex, Copilot</span>
+            </button>
+            <button onClick={pick(onRepo)}>
+              <Icon name="folder" />
+              Code folder
+              <span className="hint">or paste a GitHub link</span>
+            </button>
+            <button onClick={pick(onFile)}>
+              <Icon name="file" />
+              File
+              <span className="hint">PDF, notes, HAR or trace</span>
+            </button>
           </div>
         </>
       )}

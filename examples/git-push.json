@@ -1,544 +1,20 @@
 {
- "kind": "flow",
+ "kind": "book",
  "order": 6,
  "description": "What git push sends, what the server checks, and why it sometimes says no.",
- "flow": {
-  "id": "flow-6e9271f31e",
+ "book": {
+  "id": "book-79a9853917",
   "schemaVersion": 1,
-  "origin": "ai",
-  "prompt": "What happens when you run git push",
   "title": "What happens when you run git push",
-  "intro": "Maya saved a new **commit** (a snapshot of her project with a message) on her laptop, and `git push` will send it to a **server** (another computer that holds the shared copy). Git first asks the server what it already has, then sends what is missing along with a request to move a branch label [s1][s6]. **The thing to notice:** uploading the data and moving the label are separate acts, and the label moves only after the checks pass [s1][s5].",
+  "subtitle": "",
+  "mode": "topic",
+  "prompt": "What happens when you run git push",
+  "level": "beginner",
+  "language": "English",
+  "web": true,
+  "provider": "claude-cli",
+  "depth": "quick",
   "status": "ready",
-  "progress": [],
-  "scene": {
-   "id": "git-push-end-to-end",
-   "title": "git push over HTTPS, end to end",
-   "caption": "Watch the server's main label: it stays on the old commit while data arrives and is checked, then moves near the end.",
-   "layout": "sequence",
-   "actors": [
-    {
-     "id": "maya",
-     "label": "Maya (you)",
-     "kind": "user",
-     "note": "Types commands in a terminal"
-    },
-    {
-     "id": "git",
-     "label": "Git on laptop",
-     "kind": "client",
-     "note": "The program doing the sending"
-    },
-    {
-     "id": "local",
-     "label": "Local repo (.git)",
-     "kind": "storage",
-     "note": "Maya's copy of the project history"
-    },
-    {
-     "id": "receive",
-     "label": "git-receive-pack",
-     "kind": "server",
-     "note": "Server program that accepts pushes"
-    },
-    {
-     "id": "hooks",
-     "label": "Server hooks",
-     "kind": "function",
-     "note": "Optional scripts that check or react"
-    },
-    {
-     "id": "remote",
-     "label": "Server repo",
-     "kind": "database",
-     "note": "The shared copy of the history"
-    }
-   ],
-   "steps": [
-    {
-     "id": "s1",
-     "from": "maya",
-     "to": "git",
-     "label": "git push origin main",
-     "payload": "$ git push origin main",
-     "narration": "A **repository** is a project plus its saved history, and a **branch** such as `main` is a movable label pointing at one commit. This command says: send my `main` to the **remote** (a saved address of another repository) nicknamed `origin`. Until now the new commit existed only on Maya's laptop.",
-     "kind": "request",
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s3"
-      }
-     ]
-    },
-    {
-     "id": "s2",
-     "from": "git",
-     "to": "local",
-     "label": "Look up branch and address",
-     "payload": "origin = https://git.example.com/maya/recipes.git\nrefs/heads/main          -> 9f8e7d6  \"Add pancake recipe\"\nrefs/remotes/origin/main -> a1b2c3d",
-     "narration": "Git reads where to send and what to send. Each commit has an **object ID**, a long fingerprint computed from its content (shortened here), and a **ref** is a name that points to one. `origin/main` is a **remote-tracking branch**: the laptop's memory of where the server's `main` was last time, which may be out of date.",
-     "kind": "internal",
-     "inferred": true
-    },
-    {
-     "id": "s3",
-     "from": "git",
-     "to": "receive",
-     "label": "Ask what the server has",
-     "payload": "GET /maya/recipes.git/info/refs?service=git-receive-pack\nHost: git.example.com\nAuthorization: Basic <Maya's credentials>",
-     "narration": "Over **HTTPS** (encrypted web requests), Git first contacts `git-receive-pack`, the server program for pushes. It must ask before uploading, because its memory may be stale and it should send only what is missing. If the repository requires login, standard HTTP authentication proves who Maya is.",
-     "kind": "request",
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s2"
-      },
-      {
-       "type": "source",
-       "sourceId": "s6"
-      }
-     ]
-    },
-    {
-     "id": "s4",
-     "from": "receive",
-     "to": "git",
-     "label": "List refs and abilities",
-     "payload": "001f# service=git-receive-pack\n0000\n....a1b2c3d… refs/heads/main\\0report-status delete-refs side-band-64k ofs-delta\n0000",
-     "narration": "The server answers that its `main` is at `a1b2c3d` and lists its **capabilities**, optional features it supports, such as sending back a status report. Each message chunk (a **pkt-line**) starts with its length in hexadecimal (shown as `....` where omitted), and `0000` means end of list.",
-     "kind": "response",
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s1"
-      },
-      {
-       "type": "source",
-       "sourceId": "s2"
-      },
-      {
-       "type": "source",
-       "sourceId": "s6"
-      }
-     ]
-    },
-    {
-     "id": "s5",
-     "from": "git",
-     "to": "git",
-     "label": "Safety checks before sending",
-     "payload": "is a1b2c3d an ancestor of 9f8e7d6?  yes\npre-push hook stdin:\nrefs/heads/main 9f8e7d6… refs/heads/main a1b2c3d…",
-     "narration": "Git checks for a **fast-forward**: the new commit builds on the server's commit (its **ancestor**), so moving the label loses no history. Then the optional **pre-push hook**, a script on Maya's laptop, may run tests or other checks; if it exits with an error, nothing is pushed.",
-     "kind": "internal",
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s3"
-      },
-      {
-       "type": "source",
-       "sourceId": "s4"
-      }
-     ]
-    },
-    {
-     "id": "s6",
-     "from": "git",
-     "to": "local",
-     "label": "Gather only missing objects",
-     "payload": "want: 9f8e7d6    server has: a1b2c3d\nnew commit  9f8e7d6\nnew tree    7e8f9a0  (folder listing)\nnew blob    3c4d5e6  (contents of pancakes.md)",
-     "narration": "Git stores history as **objects**: a **blob** is a file's contents, a **tree** is a folder listing, and a commit points to a tree and its parent commit. Maya added one top-level file, so just three objects are new. They are compressed into one bundle called a **packfile**, like mailing only the new pages of a book.",
-     "kind": "internal",
-     "state": [
-      {
-       "actor": "git",
-       "text": "packfile built: 3 objects"
-      }
-     ],
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s6"
-      },
-      {
-       "type": "source",
-       "sourceId": "s7"
-      }
-     ]
-    },
-    {
-     "id": "s7",
-     "from": "git",
-     "to": "receive",
-     "label": "Send update command + packfile",
-     "payload": "POST /maya/recipes.git/git-receive-pack\nContent-Type: application/x-git-receive-pack-request\n\n....a1b2c3d… 9f8e7d6… refs/heads/main\\0 report-status side-band-6…",
-     "narration": "One upload carries both the request, \"move `main` from OLD to NEW\", and the data needed to do it. Including the **old** ID matters: it tells the server which state Maya's request assumes, so it can refuse if that is no longer true.",
-     "kind": "request",
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s1"
-      },
-      {
-       "type": "source",
-       "sourceId": "s2"
-      },
-      {
-       "type": "source",
-       "sourceId": "s6"
-      }
-     ]
-    },
-    {
-     "id": "s8",
-     "from": "receive",
-     "to": "remote",
-     "label": "Unpack into quarantine",
-     "payload": "$GIT_DIR/objects/<temporary quarantine dir>/\n  + 9f8e7d6, 7e8f9a0, 3c4d5e6",
-     "narration": "The server puts incoming objects in a **quarantine** area, like a mailroom that inspects parcels before they enter the building. If the data is broken or a first check fails, the whole area is deleted and the repository is not filled with rejected uploads.",
-     "kind": "internal",
-     "state": [
-      {
-       "actor": "remote",
-       "text": "3 objects in quarantine"
-      },
-      {
-       "actor": "remote",
-       "text": "main still a1b2c3d"
-      }
-     ],
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s5"
-      }
-     ]
-    },
-    {
-     "id": "s9",
-     "from": "receive",
-     "to": "hooks",
-     "label": "Run pre-receive",
-     "payload": "stdin: a1b2c3d… 9f8e7d6… refs/heads/main\nresult: exit 0 (allow)",
-     "narration": "A **hook** is a script Git runs at a set moment. `pre-receive` runs once for the whole push and can veto all of it, for example to enforce team rules. Here it exits with 0, meaning success, so the objects move into the main object store.",
-     "kind": "request",
-     "state": [
-      {
-       "actor": "hooks",
-       "text": "pre-receive passed"
-      },
-      {
-       "actor": "remote",
-       "text": "objects moved to main store"
-      }
-     ],
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s4"
-      },
-      {
-       "type": "source",
-       "sourceId": "s5"
-      }
-     ]
-    },
-    {
-     "id": "s10",
-     "from": "receive",
-     "to": "hooks",
-     "label": "Run update for main",
-     "payload": "update refs/heads/main a1b2c3d… 9f8e7d6…\nresult: exit 0 (allow)",
-     "narration": "The `update` hook runs **once per ref**, so it can block one branch while letting others in the same push through (unless the push asked to be all-or-nothing, called **atomic**). Maya is updating only `main`, and it is allowed.",
-     "kind": "request",
-     "state": [
-      {
-       "actor": "hooks",
-       "text": "update passed for main"
-      }
-     ],
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s4"
-      },
-      {
-       "type": "source",
-       "sourceId": "s5"
-      },
-      {
-       "type": "source",
-       "sourceId": "s1"
-      }
-     ]
-    },
-    {
-     "id": "s11",
-     "from": "receive",
-     "to": "remote",
-     "label": "Move main to new commit",
-     "payload": "refs/heads/main: a1b2c3d -> 9f8e7d6\n(only if it still equals a1b2c3d)",
-     "narration": "**This is the moment the branch changes.** The server confirms `main` is still at the old ID before writing the new one, so if someone else pushed during the upload, Maya's request fails and their work is not silently overwritten.",
-     "kind": "internal",
-     "state": [
-      {
-       "actor": "remote",
-       "text": "main -> 9f8e7d6"
-      }
-     ],
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s1"
-      }
-     ]
-    },
-    {
-     "id": "s12",
-     "from": "receive",
-     "to": "git",
-     "label": "Report the result",
-     "payload": "000eunpack ok\n0017ok refs/heads/main\n0000",
-     "narration": "The server reports two separate things: whether it could unpack the data, and whether each ref was updated (`ok`, or `ng` for \"no good\" with a reason). Git needs this because a successful upload does not guarantee that the branch moved.",
-     "kind": "response",
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s1"
-      }
-     ]
-    },
-    {
-     "id": "s13",
-     "from": "receive",
-     "to": "hooks",
-     "label": "Run post-receive",
-     "payload": "stdin: a1b2c3d… 9f8e7d6… refs/heads/main",
-     "narration": "After the report, `post-receive` can react to the successful update, for instance by sending a notification or starting automated tests. It cannot undo the push, since the work is already done, but text it prints is forwarded to the pusher.",
-     "kind": "async",
-     "state": [
-      {
-       "actor": "hooks",
-       "text": "follow-up tasks triggered"
-      }
-     ],
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s4"
-      },
-      {
-       "type": "source",
-       "sourceId": "s5"
-      },
-      {
-       "type": "source",
-       "sourceId": "s8"
-      }
-     ]
-    },
-    {
-     "id": "s14",
-     "from": "git",
-     "to": "maya",
-     "label": "Print success",
-     "payload": "To https://git.example.com/maya/recipes.git\n   a1b2c3d..9f8e7d6  main -> main",
-     "narration": "The last line reads: the server's `main` moved from `a1b2c3d` to `9f8e7d6`. Git also updates its local `origin/main` note to match, so the laptop now knows the two sides agree.",
-     "kind": "response",
-     "state": [
-      {
-       "actor": "local",
-       "text": "origin/main -> 9f8e7d6"
-      }
-     ],
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s3"
-      }
-     ],
-     "inferred": true
-    }
-   ],
-   "branches": [
-    {
-     "id": "someone-pushed-first",
-     "label": "A teammate pushed first",
-     "description": "Before Maya pushes, Sam pushes commit c4d5e6f to main. Maya's laptop has never seen it, so Git stops before uploading anything.",
-     "forkAfter": "s3",
-     "steps": [
-      {
-       "id": "a1",
-       "from": "receive",
-       "to": "git",
-       "label": "main is at c4d5e6f",
-       "payload": "....c4d5e6f… refs/heads/main\\0report-status delete-refs side-band-64k ofs-delta\n0000",
-       "narration": "The server's list now shows Sam's commit instead of `a1b2c3d`. This is why Git asks first: Maya's memory of the server was out of date.",
-       "kind": "response",
-       "refs": [
-        {
-         "type": "source",
-         "sourceId": "s1"
-        }
-       ]
-      },
-      {
-       "id": "a2",
-       "from": "git",
-       "to": "git",
-       "label": "Fast-forward check fails",
-       "payload": "c4d5e6f: not found locally\ncannot show it is an ancestor of 9f8e7d6",
-       "narration": "Maya's commit was not built on top of Sam's. Moving `main` to hers would drop Sam's commit from the branch's history, so Git refuses by default and sends no update.",
-       "kind": "error",
-       "refs": [
-        {
-         "type": "source",
-         "sourceId": "s3"
-        }
-       ]
-      },
-      {
-       "id": "a3",
-       "from": "git",
-       "to": "maya",
-       "label": "Rejected locally",
-       "payload": "! [rejected]        main -> main (fetch first)\nerror: failed to push some refs",
-       "narration": "`rejected` means **your own Git** declined to send the ref. `fetch first` means: download the server's new work before trying again (when Git already has that commit, the reason usually reads `non-fast-forward`).",
-       "kind": "error",
-       "refs": [
-        {
-         "type": "source",
-         "sourceId": "s3"
-        }
-       ],
-       "inferred": true
-      },
-      {
-       "id": "a4",
-       "from": "maya",
-       "to": "git",
-       "label": "Pull, rebase, push again",
-       "payload": "$ git pull --rebase\n  fetch c4d5e6f, replay Maya's change as 7b6a5c4\n$ git push origin main",
-       "narration": "`pull --rebase` downloads Sam's commit and re-creates Maya's change on top of it, under a new ID because its parent changed. The next push is then a fast-forward; avoid `--force`, which can discard Sam's work.",
-       "kind": "request",
-       "state": [
-        {
-         "actor": "local",
-         "text": "main: c4d5e6f then 7b6a5c4"
-        }
-       ],
-       "refs": [
-        {
-         "type": "source",
-         "sourceId": "s3"
-        }
-       ]
-      }
-     ]
-    },
-    {
-     "id": "hook-declines",
-     "label": "The server says no",
-     "description": "The data arrives, but the team's pre-receive script finds what looks like a password in the new file and vetoes the push.",
-     "forkAfter": "s8",
-     "steps": [
-      {
-       "id": "h1",
-       "from": "receive",
-       "to": "hooks",
-       "label": "Run pre-receive",
-       "payload": "stdin: a1b2c3d… 9f8e7d6… refs/heads/main",
-       "narration": "The server gives the script the proposed change before any branch moves. The script can inspect the quarantined objects and decide.",
-       "kind": "request",
-       "refs": [
-        {
-         "type": "source",
-         "sourceId": "s5"
-        }
-       ]
-      },
-      {
-       "id": "h2",
-       "from": "hooks",
-       "to": "receive",
-       "label": "Veto: exit 1",
-       "payload": "\"blocked: possible password in pancakes.md\"\nexit 1",
-       "narration": "Any non-zero exit code means failure. For `pre-receive`, that cancels every ref update in this push, and its message is forwarded to Maya so she knows why.",
-       "kind": "error",
-       "refs": [
-        {
-         "type": "source",
-         "sourceId": "s4"
-        },
-        {
-         "type": "source",
-         "sourceId": "s5"
-        }
-       ]
-      },
-      {
-       "id": "h3",
-       "from": "receive",
-       "to": "remote",
-       "label": "Delete quarantined objects",
-       "payload": "remove <temporary quarantine dir>",
-       "narration": "The uploaded objects are thrown away and `main` never moved. Other programs reading the repository could not see those quarantined objects.",
-       "kind": "internal",
-       "state": [
-        {
-         "actor": "remote",
-         "text": "quarantine deleted"
-        },
-        {
-         "actor": "remote",
-         "text": "main still a1b2c3d"
-        }
-       ],
-       "refs": [
-        {
-         "type": "source",
-         "sourceId": "s5"
-        }
-       ]
-      },
-      {
-       "id": "h4",
-       "from": "receive",
-       "to": "git",
-       "label": "Report failure",
-       "payload": "remote: blocked: possible password in pancakes.md\n000eunpack ok\n0031ng refs/heads/main pre-receive hook declined\n0000",
-       "narration": "Unpacking worked, but the ref update did not: `ng` carries the reason. This shows why the report keeps those two results separate.",
-       "kind": "error",
-       "refs": [
-        {
-         "type": "source",
-         "sourceId": "s1"
-        },
-        {
-         "type": "source",
-         "sourceId": "s4"
-        }
-       ]
-      },
-      {
-       "id": "h5",
-       "from": "git",
-       "to": "maya",
-       "label": "Remote rejected",
-       "payload": "! [remote rejected] main -> main (pre-receive hook declined)",
-       "narration": "`remote rejected` means the **server** refused, so pulling will not help. Maya must fix the cause, here by removing the password from her commit (not merely adding a later commit on top), and push again.",
-       "kind": "error",
-       "refs": [
-        {
-         "type": "source",
-         "sourceId": "s3"
-        }
-       ]
-      }
-     ]
-    }
-   ]
-  },
   "sources": [
    {
     "id": "s1",
@@ -605,10 +81,554 @@
     "kind": "web"
    }
   ],
-  "level": "beginner",
-  "language": "English",
-  "provider": "claude-cli",
-  "costUsd": 0.3479451,
+  "chapters": [
+   {
+    "id": "ch-cd3bd79e35",
+    "title": "git push over HTTPS, end to end",
+    "status": "done",
+    "kind": "lead",
+    "blocks": [
+     {
+      "id": "markdown-3a2c2641a9",
+      "type": "markdown",
+      "md": "Maya saved a new **commit** (a snapshot of her project with a message) on her laptop, and `git push` will send it to a **server** (another computer that holds the shared copy). Git first asks the server what it already has, then sends what is missing along with a request to move a branch label [s1][s6]. **The thing to notice:** uploading the data and moving the label are separate acts, and the label moves only after the checks pass [s1][s5]."
+     },
+     {
+      "id": "scene-4991c42a27",
+      "type": "scene",
+      "scene": {
+       "id": "git-push-end-to-end",
+       "title": "git push over HTTPS, end to end",
+       "caption": "Watch the server's main label: it stays on the old commit while data arrives and is checked, then moves near the end.",
+       "layout": "sequence",
+       "actors": [
+        {
+         "id": "maya",
+         "label": "Maya (you)",
+         "kind": "user",
+         "note": "Types commands in a terminal"
+        },
+        {
+         "id": "git",
+         "label": "Git on laptop",
+         "kind": "client",
+         "note": "The program doing the sending"
+        },
+        {
+         "id": "local",
+         "label": "Local repo (.git)",
+         "kind": "storage",
+         "note": "Maya's copy of the project history"
+        },
+        {
+         "id": "receive",
+         "label": "git-receive-pack",
+         "kind": "server",
+         "note": "Server program that accepts pushes"
+        },
+        {
+         "id": "hooks",
+         "label": "Server hooks",
+         "kind": "function",
+         "note": "Optional scripts that check or react"
+        },
+        {
+         "id": "remote",
+         "label": "Server repo",
+         "kind": "database",
+         "note": "The shared copy of the history"
+        }
+       ],
+       "steps": [
+        {
+         "id": "s1",
+         "from": "maya",
+         "to": "git",
+         "label": "git push origin main",
+         "payload": "$ git push origin main",
+         "narration": "A **repository** is a project plus its saved history, and a **branch** such as `main` is a movable label pointing at one commit. This command says: send my `main` to the **remote** (a saved address of another repository) nicknamed `origin`. Until now the new commit existed only on Maya's laptop.",
+         "kind": "request",
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s3"
+          }
+         ]
+        },
+        {
+         "id": "s2",
+         "from": "git",
+         "to": "local",
+         "label": "Look up branch and address",
+         "payload": "origin = https://git.example.com/maya/recipes.git\nrefs/heads/main          -> 9f8e7d6  \"Add pancake recipe\"\nrefs/remotes/origin/main -> a1b2c3d",
+         "narration": "Git reads where to send and what to send. Each commit has an **object ID**, a long fingerprint computed from its content (shortened here), and a **ref** is a name that points to one. `origin/main` is a **remote-tracking branch**: the laptop's memory of where the server's `main` was last time, which may be out of date.",
+         "kind": "internal",
+         "inferred": true
+        },
+        {
+         "id": "s3",
+         "from": "git",
+         "to": "receive",
+         "label": "Ask what the server has",
+         "payload": "GET /maya/recipes.git/info/refs?service=git-receive-pack\nHost: git.example.com\nAuthorization: Basic <Maya's credentials>",
+         "narration": "Over **HTTPS** (encrypted web requests), Git first contacts `git-receive-pack`, the server program for pushes. It must ask before uploading, because its memory may be stale and it should send only what is missing. If the repository requires login, standard HTTP authentication proves who Maya is.",
+         "kind": "request",
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s2"
+          },
+          {
+           "type": "source",
+           "sourceId": "s6"
+          }
+         ]
+        },
+        {
+         "id": "s4",
+         "from": "receive",
+         "to": "git",
+         "label": "List refs and abilities",
+         "payload": "001f# service=git-receive-pack\n0000\n....a1b2c3d… refs/heads/main\\0report-status delete-refs side-band-64k ofs-delta\n0000",
+         "narration": "The server answers that its `main` is at `a1b2c3d` and lists its **capabilities**, optional features it supports, such as sending back a status report. Each message chunk (a **pkt-line**) starts with its length in hexadecimal (shown as `....` where omitted), and `0000` means end of list.",
+         "kind": "response",
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s1"
+          },
+          {
+           "type": "source",
+           "sourceId": "s2"
+          },
+          {
+           "type": "source",
+           "sourceId": "s6"
+          }
+         ]
+        },
+        {
+         "id": "s5",
+         "from": "git",
+         "to": "git",
+         "label": "Safety checks before sending",
+         "payload": "is a1b2c3d an ancestor of 9f8e7d6?  yes\npre-push hook stdin:\nrefs/heads/main 9f8e7d6… refs/heads/main a1b2c3d…",
+         "narration": "Git checks for a **fast-forward**: the new commit builds on the server's commit (its **ancestor**), so moving the label loses no history. Then the optional **pre-push hook**, a script on Maya's laptop, may run tests or other checks; if it exits with an error, nothing is pushed.",
+         "kind": "internal",
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s3"
+          },
+          {
+           "type": "source",
+           "sourceId": "s4"
+          }
+         ]
+        },
+        {
+         "id": "s6",
+         "from": "git",
+         "to": "local",
+         "label": "Gather only missing objects",
+         "payload": "want: 9f8e7d6    server has: a1b2c3d\nnew commit  9f8e7d6\nnew tree    7e8f9a0  (folder listing)\nnew blob    3c4d5e6  (contents of pancakes.md)",
+         "narration": "Git stores history as **objects**: a **blob** is a file's contents, a **tree** is a folder listing, and a commit points to a tree and its parent commit. Maya added one top-level file, so just three objects are new. They are compressed into one bundle called a **packfile**, like mailing only the new pages of a book.",
+         "kind": "internal",
+         "state": [
+          {
+           "actor": "git",
+           "text": "packfile built: 3 objects"
+          }
+         ],
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s6"
+          },
+          {
+           "type": "source",
+           "sourceId": "s7"
+          }
+         ]
+        },
+        {
+         "id": "s7",
+         "from": "git",
+         "to": "receive",
+         "label": "Send update command + packfile",
+         "payload": "POST /maya/recipes.git/git-receive-pack\nContent-Type: application/x-git-receive-pack-request\n\n....a1b2c3d… 9f8e7d6… refs/heads/main\\0 report-status side-band-6…",
+         "narration": "One upload carries both the request, \"move `main` from OLD to NEW\", and the data needed to do it. Including the **old** ID matters: it tells the server which state Maya's request assumes, so it can refuse if that is no longer true.",
+         "kind": "request",
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s1"
+          },
+          {
+           "type": "source",
+           "sourceId": "s2"
+          },
+          {
+           "type": "source",
+           "sourceId": "s6"
+          }
+         ]
+        },
+        {
+         "id": "s8",
+         "from": "receive",
+         "to": "remote",
+         "label": "Unpack into quarantine",
+         "payload": "$GIT_DIR/objects/<temporary quarantine dir>/\n  + 9f8e7d6, 7e8f9a0, 3c4d5e6",
+         "narration": "The server puts incoming objects in a **quarantine** area, like a mailroom that inspects parcels before they enter the building. If the data is broken or a first check fails, the whole area is deleted and the repository is not filled with rejected uploads.",
+         "kind": "internal",
+         "state": [
+          {
+           "actor": "remote",
+           "text": "3 objects in quarantine"
+          },
+          {
+           "actor": "remote",
+           "text": "main still a1b2c3d"
+          }
+         ],
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s5"
+          }
+         ]
+        },
+        {
+         "id": "s9",
+         "from": "receive",
+         "to": "hooks",
+         "label": "Run pre-receive",
+         "payload": "stdin: a1b2c3d… 9f8e7d6… refs/heads/main\nresult: exit 0 (allow)",
+         "narration": "A **hook** is a script Git runs at a set moment. `pre-receive` runs once for the whole push and can veto all of it, for example to enforce team rules. Here it exits with 0, meaning success, so the objects move into the main object store.",
+         "kind": "request",
+         "state": [
+          {
+           "actor": "hooks",
+           "text": "pre-receive passed"
+          },
+          {
+           "actor": "remote",
+           "text": "objects moved to main store"
+          }
+         ],
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s4"
+          },
+          {
+           "type": "source",
+           "sourceId": "s5"
+          }
+         ]
+        },
+        {
+         "id": "s10",
+         "from": "receive",
+         "to": "hooks",
+         "label": "Run update for main",
+         "payload": "update refs/heads/main a1b2c3d… 9f8e7d6…\nresult: exit 0 (allow)",
+         "narration": "The `update` hook runs **once per ref**, so it can block one branch while letting others in the same push through (unless the push asked to be all-or-nothing, called **atomic**). Maya is updating only `main`, and it is allowed.",
+         "kind": "request",
+         "state": [
+          {
+           "actor": "hooks",
+           "text": "update passed for main"
+          }
+         ],
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s4"
+          },
+          {
+           "type": "source",
+           "sourceId": "s5"
+          },
+          {
+           "type": "source",
+           "sourceId": "s1"
+          }
+         ]
+        },
+        {
+         "id": "s11",
+         "from": "receive",
+         "to": "remote",
+         "label": "Move main to new commit",
+         "payload": "refs/heads/main: a1b2c3d -> 9f8e7d6\n(only if it still equals a1b2c3d)",
+         "narration": "**This is the moment the branch changes.** The server confirms `main` is still at the old ID before writing the new one, so if someone else pushed during the upload, Maya's request fails and their work is not silently overwritten.",
+         "kind": "internal",
+         "state": [
+          {
+           "actor": "remote",
+           "text": "main -> 9f8e7d6"
+          }
+         ],
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s1"
+          }
+         ]
+        },
+        {
+         "id": "s12",
+         "from": "receive",
+         "to": "git",
+         "label": "Report the result",
+         "payload": "000eunpack ok\n0017ok refs/heads/main\n0000",
+         "narration": "The server reports two separate things: whether it could unpack the data, and whether each ref was updated (`ok`, or `ng` for \"no good\" with a reason). Git needs this because a successful upload does not guarantee that the branch moved.",
+         "kind": "response",
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s1"
+          }
+         ]
+        },
+        {
+         "id": "s13",
+         "from": "receive",
+         "to": "hooks",
+         "label": "Run post-receive",
+         "payload": "stdin: a1b2c3d… 9f8e7d6… refs/heads/main",
+         "narration": "After the report, `post-receive` can react to the successful update, for instance by sending a notification or starting automated tests. It cannot undo the push, since the work is already done, but text it prints is forwarded to the pusher.",
+         "kind": "async",
+         "state": [
+          {
+           "actor": "hooks",
+           "text": "follow-up tasks triggered"
+          }
+         ],
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s4"
+          },
+          {
+           "type": "source",
+           "sourceId": "s5"
+          },
+          {
+           "type": "source",
+           "sourceId": "s8"
+          }
+         ]
+        },
+        {
+         "id": "s14",
+         "from": "git",
+         "to": "maya",
+         "label": "Print success",
+         "payload": "To https://git.example.com/maya/recipes.git\n   a1b2c3d..9f8e7d6  main -> main",
+         "narration": "The last line reads: the server's `main` moved from `a1b2c3d` to `9f8e7d6`. Git also updates its local `origin/main` note to match, so the laptop now knows the two sides agree.",
+         "kind": "response",
+         "state": [
+          {
+           "actor": "local",
+           "text": "origin/main -> 9f8e7d6"
+          }
+         ],
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s3"
+          }
+         ],
+         "inferred": true
+        }
+       ],
+       "branches": [
+        {
+         "id": "someone-pushed-first",
+         "label": "A teammate pushed first",
+         "description": "Before Maya pushes, Sam pushes commit c4d5e6f to main. Maya's laptop has never seen it, so Git stops before uploading anything.",
+         "forkAfter": "s3",
+         "steps": [
+          {
+           "id": "a1",
+           "from": "receive",
+           "to": "git",
+           "label": "main is at c4d5e6f",
+           "payload": "....c4d5e6f… refs/heads/main\\0report-status delete-refs side-band-64k ofs-delta\n0000",
+           "narration": "The server's list now shows Sam's commit instead of `a1b2c3d`. This is why Git asks first: Maya's memory of the server was out of date.",
+           "kind": "response",
+           "refs": [
+            {
+             "type": "source",
+             "sourceId": "s1"
+            }
+           ]
+          },
+          {
+           "id": "a2",
+           "from": "git",
+           "to": "git",
+           "label": "Fast-forward check fails",
+           "payload": "c4d5e6f: not found locally\ncannot show it is an ancestor of 9f8e7d6",
+           "narration": "Maya's commit was not built on top of Sam's. Moving `main` to hers would drop Sam's commit from the branch's history, so Git refuses by default and sends no update.",
+           "kind": "error",
+           "refs": [
+            {
+             "type": "source",
+             "sourceId": "s3"
+            }
+           ]
+          },
+          {
+           "id": "a3",
+           "from": "git",
+           "to": "maya",
+           "label": "Rejected locally",
+           "payload": "! [rejected]        main -> main (fetch first)\nerror: failed to push some refs",
+           "narration": "`rejected` means **your own Git** declined to send the ref. `fetch first` means: download the server's new work before trying again (when Git already has that commit, the reason usually reads `non-fast-forward`).",
+           "kind": "error",
+           "refs": [
+            {
+             "type": "source",
+             "sourceId": "s3"
+            }
+           ],
+           "inferred": true
+          },
+          {
+           "id": "a4",
+           "from": "maya",
+           "to": "git",
+           "label": "Pull, rebase, push again",
+           "payload": "$ git pull --rebase\n  fetch c4d5e6f, replay Maya's change as 7b6a5c4\n$ git push origin main",
+           "narration": "`pull --rebase` downloads Sam's commit and re-creates Maya's change on top of it, under a new ID because its parent changed. The next push is then a fast-forward; avoid `--force`, which can discard Sam's work.",
+           "kind": "request",
+           "state": [
+            {
+             "actor": "local",
+             "text": "main: c4d5e6f then 7b6a5c4"
+            }
+           ],
+           "refs": [
+            {
+             "type": "source",
+             "sourceId": "s3"
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "id": "hook-declines",
+         "label": "The server says no",
+         "description": "The data arrives, but the team's pre-receive script finds what looks like a password in the new file and vetoes the push.",
+         "forkAfter": "s8",
+         "steps": [
+          {
+           "id": "h1",
+           "from": "receive",
+           "to": "hooks",
+           "label": "Run pre-receive",
+           "payload": "stdin: a1b2c3d… 9f8e7d6… refs/heads/main",
+           "narration": "The server gives the script the proposed change before any branch moves. The script can inspect the quarantined objects and decide.",
+           "kind": "request",
+           "refs": [
+            {
+             "type": "source",
+             "sourceId": "s5"
+            }
+           ]
+          },
+          {
+           "id": "h2",
+           "from": "hooks",
+           "to": "receive",
+           "label": "Veto: exit 1",
+           "payload": "\"blocked: possible password in pancakes.md\"\nexit 1",
+           "narration": "Any non-zero exit code means failure. For `pre-receive`, that cancels every ref update in this push, and its message is forwarded to Maya so she knows why.",
+           "kind": "error",
+           "refs": [
+            {
+             "type": "source",
+             "sourceId": "s4"
+            },
+            {
+             "type": "source",
+             "sourceId": "s5"
+            }
+           ]
+          },
+          {
+           "id": "h3",
+           "from": "receive",
+           "to": "remote",
+           "label": "Delete quarantined objects",
+           "payload": "remove <temporary quarantine dir>",
+           "narration": "The uploaded objects are thrown away and `main` never moved. Other programs reading the repository could not see those quarantined objects.",
+           "kind": "internal",
+           "state": [
+            {
+             "actor": "remote",
+             "text": "quarantine deleted"
+            },
+            {
+             "actor": "remote",
+             "text": "main still a1b2c3d"
+            }
+           ],
+           "refs": [
+            {
+             "type": "source",
+             "sourceId": "s5"
+            }
+           ]
+          },
+          {
+           "id": "h4",
+           "from": "receive",
+           "to": "git",
+           "label": "Report failure",
+           "payload": "remote: blocked: possible password in pancakes.md\n000eunpack ok\n0031ng refs/heads/main pre-receive hook declined\n0000",
+           "narration": "Unpacking worked, but the ref update did not: `ng` carries the reason. This shows why the report keeps those two results separate.",
+           "kind": "error",
+           "refs": [
+            {
+             "type": "source",
+             "sourceId": "s1"
+            },
+            {
+             "type": "source",
+             "sourceId": "s4"
+            }
+           ]
+          },
+          {
+           "id": "h5",
+           "from": "git",
+           "to": "maya",
+           "label": "Remote rejected",
+           "payload": "! [remote rejected] main -> main (pre-receive hook declined)",
+           "narration": "`remote rejected` means the **server** refused, so pulling will not help. Maya must fix the cause, here by removing the password from her commit (not merely adding a later commit on top), and push again.",
+           "kind": "error",
+           "refs": [
+            {
+             "type": "source",
+             "sourceId": "s3"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   }
+  ],
+  "costUsd": 0,
   "createdAt": "2026-11-28T09:16:50.780Z",
   "updatedAt": "2026-11-28T09:19:13.441Z"
  }

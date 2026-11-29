@@ -1,512 +1,20 @@
 {
- "kind": "flow",
+ "kind": "book",
  "order": 3,
  "description": "What really happens when you click “Sign in with Google”.",
- "flow": {
-  "id": "flow-14079c05ba",
+ "book": {
+  "id": "book-6145530e44",
   "schemaVersion": 1,
-  "origin": "ai",
-  "prompt": "Sign in with Google: how OAuth 2.0 with PKCE logs you in",
   "title": "Sign in with Google: OAuth 2.0 + PKCE",
-  "intro": "Maya clicks **Sign in with Google** on a notes app, and the app learns who she is without ever seeing her Google password. **OAuth 2.0** is a standard for letting an app get permission from another service, and **OpenID Connect** is the layer on top that adds identity, meaning \"who is this user?\" [s1]. **PKCE** (Proof Key for Code Exchange, said \"pixy\") works like a torn ticket: the app shows Google a fingerprint of a secret at the start and must show the secret itself at the end [s2].\n\n**Watch the `code_verifier`: it stays on the app's server until the final direct call to Google.** Our app is a website with its own backend. Google documents PKCE in its guide for installed apps [s3] and advertises support in its configuration file [s6], while best practice recommends it for web apps too [s4].",
+  "subtitle": "",
+  "mode": "topic",
+  "prompt": "Sign in with Google: how OAuth 2.0 with PKCE logs you in",
+  "level": "beginner",
+  "language": "English",
+  "web": true,
+  "provider": "claude-cli",
+  "depth": "quick",
   "status": "ready",
-  "progress": [],
-  "scene": {
-   "id": "google-sign-in-pkce",
-   "title": "Maya signs in to NotesApp with Google",
-   "caption": "Follow two things: the one-time code that passes through the browser, and the secret verifier that doesn't.",
-   "layout": "sequence",
-   "actors": [
-    {
-     "id": "user",
-     "label": "Maya",
-     "kind": "user",
-     "note": "Wants to log in"
-    },
-    {
-     "id": "browser",
-     "label": "Maya's Browser",
-     "kind": "browser",
-     "note": "Carries messages between sites"
-    },
-    {
-     "id": "app",
-     "label": "NotesApp Server",
-     "kind": "server",
-     "note": "notes.example.com backend (the 'client' in OAuth terms)"
-    },
-    {
-     "id": "gauth",
-     "label": "Google Sign-in",
-     "kind": "auth",
-     "note": "accounts.google.com: shows login and consent"
-    },
-    {
-     "id": "gtoken",
-     "label": "Google Token Endpoint",
-     "kind": "service",
-     "note": "oauth2.googleapis.com: swaps codes for tokens"
-    },
-    {
-     "id": "mallory",
-     "label": "Mallory",
-     "kind": "external",
-     "note": "Attacker (only in one branch)"
-    }
-   ],
-   "steps": [
-    {
-     "id": "s1",
-     "from": "browser",
-     "to": "app",
-     "label": "Click 'Sign in with Google'",
-     "payload": "GET /login/google\nHost: notes.example.com\nCookie: sid=9f2c",
-     "narration": "Maya clicks the button, and her browser asks NotesApp to start a login. The **cookie** (a small value the browser sends back on each visit) points to her **session**, the server's private notes about this visitor.",
-     "kind": "request",
-     "inferred": true
-    },
-    {
-     "id": "s2",
-     "from": "app",
-     "to": "app",
-     "label": "Create one-time secrets",
-     "payload": "state          = x7Kq2mP9vR4tLw8Z\nnonce          = n-8Hf3kQz1\ncode_verifier  = dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk\ncode_challenge = BASE64URL(SHA256(co…",
-     "narration": "The server makes fresh random values for this one login. The **code_verifier** is the PKCE secret; the **code_challenge** is its **hash**, a one-way fingerprint that can't practically be turned back into the secret. `state` and `nonce` are tags the app will expect to see again later (these PKCE values are the RFC's published example).",
-     "kind": "internal",
-     "state": [
-      {
-       "actor": "app",
-       "text": "session 9f2c: state, nonce, code_verifier saved"
-      }
-     ],
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s2"
-      },
-      {
-       "type": "source",
-       "sourceId": "s1"
-      }
-     ]
-    },
-    {
-     "id": "s3",
-     "from": "app",
-     "to": "browser",
-     "label": "Redirect to Google",
-     "payload": "302 Found\nLocation: https://accounts.google.com/o/oauth2/v2/auth\n  ?client_id=1234-notes.apps.googleusercontent.com\n  &response_type=code\n  &scope=openid%20ema…",
-     "narration": "A **redirect** tells the browser to go to another address. `client_id` is the app's public name at Google, `scope` is what it asks for, and `redirect_uri` is where Google should send Maya back. Only the challenge goes in this URL; `S256` says it was made with the SHA-256 hash.",
-     "kind": "response",
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s1"
-      },
-      {
-       "type": "source",
-       "sourceId": "s3"
-      }
-     ]
-    },
-    {
-     "id": "s4",
-     "from": "browser",
-     "to": "gauth",
-     "label": "Open Google's sign-in URL",
-     "payload": "GET /o/oauth2/v2/auth?client_id=...&state=x7Kq...\n    &code_challenge=E9Melh...&code_challenge_method=S256",
-     "narration": "The browser follows the redirect, so Maya is now talking to Google directly. Google checks that the `redirect_uri` is one the app registered in advance, which stops someone from having results sent to their own site.",
-     "kind": "request",
-     "state": [
-      {
-       "actor": "gauth",
-       "text": "pending request: NotesApp, challenge E9Melh..."
-      }
-     ],
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s1"
-      },
-      {
-       "type": "source",
-       "sourceId": "s5"
-      }
-     ]
-    },
-    {
-     "id": "s5",
-     "from": "gauth",
-     "to": "user",
-     "label": "Show sign-in and consent",
-     "payload": "\"Sign in to continue to NotesApp\"\nRequested: your identity, your email address",
-     "narration": "Google shows its own page in Maya's browser, asking her to sign in and, if needed, approve what NotesApp requested. This approval is called **consent**; screens she has already completed may be skipped.",
-     "kind": "response",
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s5"
-      }
-     ]
-    },
-    {
-     "id": "s6",
-     "from": "user",
-     "to": "gauth",
-     "label": "Sign in and allow",
-     "payload": "maya@example.com + password (and 2-step check, if on)\n[Continue]",
-     "narration": "Maya proves who she is **to Google only**. Her password never touches NotesApp, much like showing your passport to a border officer instead of handing it to a shop.",
-     "kind": "request",
-     "state": [
-      {
-       "actor": "gauth",
-       "text": "Maya authenticated, consent recorded"
-      }
-     ],
-     "inferred": true
-    },
-    {
-     "id": "s7",
-     "from": "gauth",
-     "to": "browser",
-     "label": "Redirect back with code",
-     "payload": "302 Found\nLocation: https://notes.example.com/callback\n  ?code=4/0AbCdEf-example-code\n  &state=x7Kq2mP9vR4tLw8Z",
-     "narration": "Google returns an **authorization code**, a short-lived, single-use claim ticket, not the login data itself. Google remembers which challenge belongs to this code. The code travels in a URL, which can leak, so it must be useless on its own.",
-     "kind": "response",
-     "state": [
-      {
-       "actor": "gauth",
-       "text": "code 4/0Ab... bound to challenge E9Melh..."
-      },
-      {
-       "actor": "gtoken",
-       "text": "can look up that code and its challenge"
-      }
-     ],
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s2"
-      },
-      {
-       "type": "source",
-       "sourceId": "s4"
-      }
-     ]
-    },
-    {
-     "id": "s8",
-     "from": "browser",
-     "to": "app",
-     "label": "Deliver code to callback",
-     "payload": "GET /callback?code=4/0AbCdEf-example-code\n    &state=x7Kq2mP9vR4tLw8Z\nCookie: sid=9f2c",
-     "narration": "The browser follows the redirect to NotesApp's **callback**, the address reserved for Google's answer. The cookie lets the server find the secrets it saved for Maya.",
-     "kind": "request",
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s1"
-      }
-     ]
-    },
-    {
-     "id": "s9",
-     "from": "app",
-     "to": "app",
-     "label": "Check state",
-     "payload": "query.state   x7Kq2mP9vR4tLw8Z\nsession.state x7Kq2mP9vR4tLw8Z   ✓ match",
-     "narration": "The app confirms this answer belongs to a login that **this browser** started. Without the check, an attacker could trick Maya's browser into finishing the attacker's login (**CSRF**, cross-site request forgery). Used values should then be discarded.",
-     "kind": "internal",
-     "state": [
-      {
-       "actor": "app",
-       "text": "state verified and marked used"
-      }
-     ],
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s1"
-      },
-      {
-       "type": "source",
-       "sourceId": "s4"
-      }
-     ]
-    },
-    {
-     "id": "s10",
-     "from": "app",
-     "to": "gtoken",
-     "label": "Exchange code + verifier",
-     "payload": "POST https://oauth2.googleapis.com/token\ngrant_type=authorization_code\ncode=4/0AbCdEf-example-code\nclient_id=1234-notes.apps.googleusercontent.com\nclient_secre…",
-     "narration": "Now the server calls Google directly, bypassing the browser, and reveals the **code_verifier**. The `client_secret` is the app's own password, proving which app is asking; the verifier proves it is **the same login attempt** that began in step 2.",
-     "kind": "request",
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s3"
-      },
-      {
-       "type": "source",
-       "sourceId": "s5"
-      }
-     ]
-    },
-    {
-     "id": "s11",
-     "from": "gtoken",
-     "to": "gtoken",
-     "label": "Hash and compare",
-     "payload": "BASE64URL(SHA256(\"dBjftJeZ...EjXk\"))\n  = E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM\nstored challenge\n  = E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM   ✓",
-     "narration": "Google hashes the verifier and compares the result with the challenge saved earlier. This is the torn ticket fitting together. The code is then spent, so it can't be redeemed again.",
-     "kind": "internal",
-     "state": [
-      {
-       "actor": "gtoken",
-       "text": "PKCE passed; code marked used"
-      }
-     ],
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s2"
-      },
-      {
-       "type": "source",
-       "sourceId": "s4"
-      }
-     ]
-    },
-    {
-     "id": "s12",
-     "from": "gtoken",
-     "to": "app",
-     "label": "Return tokens",
-     "payload": "200 OK\n{ \"access_token\": \"ya29.example\",\n  \"expires_in\": 3920,\n  \"token_type\": \"Bearer\",\n  \"scope\": \"openid https://www.googleapis.com/auth/userinfo.email\",…",
-     "narration": "A **token** is a string that carries proof or permission. The **access_token** is a key for calling Google APIs; the **id_token** is a signed statement about who Maya is, and it is what logs her in. There is no long-lived `refresh_token` because the app didn't ask for offline access.",
-     "kind": "response",
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s1"
-      },
-      {
-       "type": "source",
-       "sourceId": "s5"
-      }
-     ]
-    },
-    {
-     "id": "s13",
-     "from": "app",
-     "to": "app",
-     "label": "Verify the ID token",
-     "payload": "signature  RS256, checked with Google's public key ✓\niss   https://accounts.google.com      ✓\naud   1234-notes.apps.googleusercontent.com ✓\nexp   in the future…",
-     "narration": "The ID token is a **JWT** (JSON Web Token): readable data plus a digital signature, like a sealed letter. The app checks that Google signed it (`iss`), that it is meant for this app (`aud`), that it hasn't expired (`exp`), and that its `nonce` matches this login. Google's public keys can be cached.",
-     "kind": "internal",
-     "state": [
-      {
-       "actor": "app",
-       "text": "identity trusted: sub 110169484474386276334"
-      }
-     ],
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s1"
-      },
-      {
-       "type": "source",
-       "sourceId": "s4"
-      },
-      {
-       "type": "source",
-       "sourceId": "s6"
-      }
-     ]
-    },
-    {
-     "id": "s14",
-     "from": "app",
-     "to": "browser",
-     "label": "Start Maya's session",
-     "payload": "302 Found\nLocation: /notes\nSet-Cookie: sid=b81e; HttpOnly; Secure; SameSite=Lax",
-     "narration": "The app finds or creates the account using **`sub`**, Google's permanent ID for Maya, since an email address can change. It then issues its own session cookie (a new ID is good practice). **Maya is logged in**, and later page visits use this cookie without repeating the flow.",
-     "kind": "response",
-     "state": [
-      {
-       "actor": "app",
-       "text": "session b81e → user with sub 1101694..."
-      },
-      {
-       "actor": "browser",
-       "text": "cookie sid=b81e stored"
-      }
-     ],
-     "refs": [
-      {
-       "type": "source",
-       "sourceId": "s1"
-      }
-     ]
-    }
-   ],
-   "branches": [
-    {
-     "id": "stolen-code",
-     "label": "Attacker steals the code",
-     "description": "Mallory gets Maya's code before it is redeemed and tries to slip it into her own login, an attack called authorization code injection. PKCE stops it.",
-     "forkAfter": "s7",
-     "steps": [
-      {
-       "id": "a1",
-       "from": "browser",
-       "to": "mallory",
-       "label": "Code leaks",
-       "payload": "leaked URL: /callback?code=4/0AbCdEf-example-code",
-       "narration": "Suppose the callback URL is exposed, for example through a log or malicious software, and never reaches NotesApp from Maya. Mallory now holds a real, unused code.",
-       "kind": "error",
-       "inferred": true
-      },
-      {
-       "id": "a2",
-       "from": "mallory",
-       "to": "app",
-       "label": "Inject code into own login",
-       "payload": "(Mallory first starts her own login)\nGET /callback?code=4/0AbCdEf-example-code\n    &state=<Mallory's own valid state>\nCookie: sid=m4l1",
-       "narration": "Mallory pairs Maya's code with her **own** session and `state`. The state check passes, because that state really is hers, so state alone does not catch this.",
-       "kind": "request",
-       "state": [
-        {
-         "actor": "app",
-         "text": "session m4l1 holds Mallory's verifier qT7m..."
-        }
-       ],
-       "refs": [
-        {
-         "type": "source",
-         "sourceId": "s4"
-        }
-       ]
-      },
-      {
-       "id": "a3",
-       "from": "app",
-       "to": "gtoken",
-       "label": "Exchange with wrong verifier",
-       "payload": "POST /token\ncode=4/0AbCdEf-example-code\ncode_verifier=qT7mX2vLpA9sKd4NwB6yHc1RjF8uGe3ZoI5nVx0MaQk\n(+ client_id, client_secret, ...)",
-       "narration": "The app does its normal job and sends the verifier stored in **Mallory's** session. Maya's verifier is locked in a different session that Mallory can't use.",
-       "kind": "request",
-       "refs": [
-        {
-         "type": "source",
-         "sourceId": "s4"
-        }
-       ]
-      },
-      {
-       "id": "a4",
-       "from": "gtoken",
-       "to": "app",
-       "label": "Reject: invalid_grant",
-       "payload": "400 Bad Request\n{ \"error\": \"invalid_grant\" }\nSHA256(qT7m...) ≠ E9Melh...",
-       "narration": "The fingerprint doesn't match the one tied to this code, so Google issues no tokens. **Without PKCE or another check binding the code to the login (such as validating `nonce`), Mallory could have been logged in as Maya.**",
-       "kind": "error",
-       "refs": [
-        {
-         "type": "source",
-         "sourceId": "s2"
-        },
-        {
-         "type": "source",
-         "sourceId": "s4"
-        }
-       ]
-      },
-      {
-       "id": "a5",
-       "from": "app",
-       "to": "mallory",
-       "label": "Login fails",
-       "payload": "401 \"Sign-in failed. Please try again.\"",
-       "narration": "NotesApp creates no logged-in session. A stolen code without its matching verifier is a torn ticket with the wrong other half.",
-       "kind": "error",
-       "inferred": true
-      }
-     ]
-    },
-    {
-     "id": "user-cancels",
-     "label": "Maya clicks Cancel",
-     "description": "Maya declines at Google's screen, so the app gets an error instead of a code.",
-     "forkAfter": "s5",
-     "steps": [
-      {
-       "id": "c1",
-       "from": "user",
-       "to": "gauth",
-       "label": "Decline access",
-       "payload": "[Cancel]",
-       "narration": "Maya decides not to share her identity with NotesApp. Consent is a real choice, so the app must handle a no.",
-       "kind": "request",
-       "refs": [
-        {
-         "type": "source",
-         "sourceId": "s5"
-        }
-       ]
-      },
-      {
-       "id": "c2",
-       "from": "gauth",
-       "to": "browser",
-       "label": "Redirect with error",
-       "payload": "302 Found\nLocation: https://notes.example.com/callback\n  ?error=access_denied&state=x7Kq2mP9vR4tLw8Z",
-       "narration": "Google sends the browser back with `error=access_denied` and **no code**. With nothing to exchange, the token endpoint is never called.",
-       "kind": "error",
-       "refs": [
-        {
-         "type": "source",
-         "sourceId": "s5"
-        }
-       ]
-      },
-      {
-       "id": "c3",
-       "from": "browser",
-       "to": "app",
-       "label": "Deliver the error",
-       "payload": "GET /callback?error=access_denied&state=x7Kq...\nCookie: sid=9f2c",
-       "narration": "The same callback receives failures too, so its code must look for `error` before expecting a `code`.",
-       "kind": "request",
-       "refs": [
-        {
-         "type": "source",
-         "sourceId": "s5"
-        }
-       ]
-      },
-      {
-       "id": "c4",
-       "from": "app",
-       "to": "browser",
-       "label": "Show login page again",
-       "payload": "200 OK\n\"Google sign-in was cancelled.\"",
-       "narration": "The app discards the one-time values and leaves Maya signed out, with a clear message. Trying again creates fresh `state`, `nonce` and verifier.",
-       "kind": "response",
-       "state": [
-        {
-         "actor": "app",
-         "text": "session 9f2c: login values deleted"
-        }
-       ],
-       "inferred": true
-      }
-     ]
-    }
-   ]
-  },
   "sources": [
    {
     "id": "s1",
@@ -557,10 +65,522 @@
     "kind": "web"
    }
   ],
-  "level": "beginner",
-  "language": "English",
-  "provider": "claude-cli",
-  "costUsd": 0.1838954,
+  "chapters": [
+   {
+    "id": "ch-bc8bc4cced",
+    "title": "Maya signs in to NotesApp with Google",
+    "status": "done",
+    "kind": "lead",
+    "blocks": [
+     {
+      "id": "markdown-9fbdb39d55",
+      "type": "markdown",
+      "md": "Maya clicks **Sign in with Google** on a notes app, and the app learns who she is without ever seeing her Google password. **OAuth 2.0** is a standard for letting an app get permission from another service, and **OpenID Connect** is the layer on top that adds identity, meaning \"who is this user?\" [s1]. **PKCE** (Proof Key for Code Exchange, said \"pixy\") works like a torn ticket: the app shows Google a fingerprint of a secret at the start and must show the secret itself at the end [s2].\n\n**Watch the `code_verifier`: it stays on the app's server until the final direct call to Google.** Our app is a website with its own backend. Google documents PKCE in its guide for installed apps [s3] and advertises support in its configuration file [s6], while best practice recommends it for web apps too [s4]."
+     },
+     {
+      "id": "scene-84f75bb5f5",
+      "type": "scene",
+      "scene": {
+       "id": "google-sign-in-pkce",
+       "title": "Maya signs in to NotesApp with Google",
+       "caption": "Follow two things: the one-time code that passes through the browser, and the secret verifier that doesn't.",
+       "layout": "sequence",
+       "actors": [
+        {
+         "id": "user",
+         "label": "Maya",
+         "kind": "user",
+         "note": "Wants to log in"
+        },
+        {
+         "id": "browser",
+         "label": "Maya's Browser",
+         "kind": "browser",
+         "note": "Carries messages between sites"
+        },
+        {
+         "id": "app",
+         "label": "NotesApp Server",
+         "kind": "server",
+         "note": "notes.example.com backend (the 'client' in OAuth terms)"
+        },
+        {
+         "id": "gauth",
+         "label": "Google Sign-in",
+         "kind": "auth",
+         "note": "accounts.google.com: shows login and consent"
+        },
+        {
+         "id": "gtoken",
+         "label": "Google Token Endpoint",
+         "kind": "service",
+         "note": "oauth2.googleapis.com: swaps codes for tokens"
+        },
+        {
+         "id": "mallory",
+         "label": "Mallory",
+         "kind": "external",
+         "note": "Attacker (only in one branch)"
+        }
+       ],
+       "steps": [
+        {
+         "id": "s1",
+         "from": "browser",
+         "to": "app",
+         "label": "Click 'Sign in with Google'",
+         "payload": "GET /login/google\nHost: notes.example.com\nCookie: sid=9f2c",
+         "narration": "Maya clicks the button, and her browser asks NotesApp to start a login. The **cookie** (a small value the browser sends back on each visit) points to her **session**, the server's private notes about this visitor.",
+         "kind": "request",
+         "inferred": true
+        },
+        {
+         "id": "s2",
+         "from": "app",
+         "to": "app",
+         "label": "Create one-time secrets",
+         "payload": "state          = x7Kq2mP9vR4tLw8Z\nnonce          = n-8Hf3kQz1\ncode_verifier  = dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk\ncode_challenge = BASE64URL(SHA256(co…",
+         "narration": "The server makes fresh random values for this one login. The **code_verifier** is the PKCE secret; the **code_challenge** is its **hash**, a one-way fingerprint that can't practically be turned back into the secret. `state` and `nonce` are tags the app will expect to see again later (these PKCE values are the RFC's published example).",
+         "kind": "internal",
+         "state": [
+          {
+           "actor": "app",
+           "text": "session 9f2c: state, nonce, code_verifier saved"
+          }
+         ],
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s2"
+          },
+          {
+           "type": "source",
+           "sourceId": "s1"
+          }
+         ]
+        },
+        {
+         "id": "s3",
+         "from": "app",
+         "to": "browser",
+         "label": "Redirect to Google",
+         "payload": "302 Found\nLocation: https://accounts.google.com/o/oauth2/v2/auth\n  ?client_id=1234-notes.apps.googleusercontent.com\n  &response_type=code\n  &scope=openid%20ema…",
+         "narration": "A **redirect** tells the browser to go to another address. `client_id` is the app's public name at Google, `scope` is what it asks for, and `redirect_uri` is where Google should send Maya back. Only the challenge goes in this URL; `S256` says it was made with the SHA-256 hash.",
+         "kind": "response",
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s1"
+          },
+          {
+           "type": "source",
+           "sourceId": "s3"
+          }
+         ]
+        },
+        {
+         "id": "s4",
+         "from": "browser",
+         "to": "gauth",
+         "label": "Open Google's sign-in URL",
+         "payload": "GET /o/oauth2/v2/auth?client_id=...&state=x7Kq...\n    &code_challenge=E9Melh...&code_challenge_method=S256",
+         "narration": "The browser follows the redirect, so Maya is now talking to Google directly. Google checks that the `redirect_uri` is one the app registered in advance, which stops someone from having results sent to their own site.",
+         "kind": "request",
+         "state": [
+          {
+           "actor": "gauth",
+           "text": "pending request: NotesApp, challenge E9Melh..."
+          }
+         ],
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s1"
+          },
+          {
+           "type": "source",
+           "sourceId": "s5"
+          }
+         ]
+        },
+        {
+         "id": "s5",
+         "from": "gauth",
+         "to": "user",
+         "label": "Show sign-in and consent",
+         "payload": "\"Sign in to continue to NotesApp\"\nRequested: your identity, your email address",
+         "narration": "Google shows its own page in Maya's browser, asking her to sign in and, if needed, approve what NotesApp requested. This approval is called **consent**; screens she has already completed may be skipped.",
+         "kind": "response",
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s5"
+          }
+         ]
+        },
+        {
+         "id": "s6",
+         "from": "user",
+         "to": "gauth",
+         "label": "Sign in and allow",
+         "payload": "maya@example.com + password (and 2-step check, if on)\n[Continue]",
+         "narration": "Maya proves who she is **to Google only**. Her password never touches NotesApp, much like showing your passport to a border officer instead of handing it to a shop.",
+         "kind": "request",
+         "state": [
+          {
+           "actor": "gauth",
+           "text": "Maya authenticated, consent recorded"
+          }
+         ],
+         "inferred": true
+        },
+        {
+         "id": "s7",
+         "from": "gauth",
+         "to": "browser",
+         "label": "Redirect back with code",
+         "payload": "302 Found\nLocation: https://notes.example.com/callback\n  ?code=4/0AbCdEf-example-code\n  &state=x7Kq2mP9vR4tLw8Z",
+         "narration": "Google returns an **authorization code**, a short-lived, single-use claim ticket, not the login data itself. Google remembers which challenge belongs to this code. The code travels in a URL, which can leak, so it must be useless on its own.",
+         "kind": "response",
+         "state": [
+          {
+           "actor": "gauth",
+           "text": "code 4/0Ab... bound to challenge E9Melh..."
+          },
+          {
+           "actor": "gtoken",
+           "text": "can look up that code and its challenge"
+          }
+         ],
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s2"
+          },
+          {
+           "type": "source",
+           "sourceId": "s4"
+          }
+         ]
+        },
+        {
+         "id": "s8",
+         "from": "browser",
+         "to": "app",
+         "label": "Deliver code to callback",
+         "payload": "GET /callback?code=4/0AbCdEf-example-code\n    &state=x7Kq2mP9vR4tLw8Z\nCookie: sid=9f2c",
+         "narration": "The browser follows the redirect to NotesApp's **callback**, the address reserved for Google's answer. The cookie lets the server find the secrets it saved for Maya.",
+         "kind": "request",
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s1"
+          }
+         ]
+        },
+        {
+         "id": "s9",
+         "from": "app",
+         "to": "app",
+         "label": "Check state",
+         "payload": "query.state   x7Kq2mP9vR4tLw8Z\nsession.state x7Kq2mP9vR4tLw8Z   ✓ match",
+         "narration": "The app confirms this answer belongs to a login that **this browser** started. Without the check, an attacker could trick Maya's browser into finishing the attacker's login (**CSRF**, cross-site request forgery). Used values should then be discarded.",
+         "kind": "internal",
+         "state": [
+          {
+           "actor": "app",
+           "text": "state verified and marked used"
+          }
+         ],
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s1"
+          },
+          {
+           "type": "source",
+           "sourceId": "s4"
+          }
+         ]
+        },
+        {
+         "id": "s10",
+         "from": "app",
+         "to": "gtoken",
+         "label": "Exchange code + verifier",
+         "payload": "POST https://oauth2.googleapis.com/token\ngrant_type=authorization_code\ncode=4/0AbCdEf-example-code\nclient_id=1234-notes.apps.googleusercontent.com\nclient_secre…",
+         "narration": "Now the server calls Google directly, bypassing the browser, and reveals the **code_verifier**. The `client_secret` is the app's own password, proving which app is asking; the verifier proves it is **the same login attempt** that began in step 2.",
+         "kind": "request",
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s3"
+          },
+          {
+           "type": "source",
+           "sourceId": "s5"
+          }
+         ]
+        },
+        {
+         "id": "s11",
+         "from": "gtoken",
+         "to": "gtoken",
+         "label": "Hash and compare",
+         "payload": "BASE64URL(SHA256(\"dBjftJeZ...EjXk\"))\n  = E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM\nstored challenge\n  = E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM   ✓",
+         "narration": "Google hashes the verifier and compares the result with the challenge saved earlier. This is the torn ticket fitting together. The code is then spent, so it can't be redeemed again.",
+         "kind": "internal",
+         "state": [
+          {
+           "actor": "gtoken",
+           "text": "PKCE passed; code marked used"
+          }
+         ],
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s2"
+          },
+          {
+           "type": "source",
+           "sourceId": "s4"
+          }
+         ]
+        },
+        {
+         "id": "s12",
+         "from": "gtoken",
+         "to": "app",
+         "label": "Return tokens",
+         "payload": "200 OK\n{ \"access_token\": \"ya29.example\",\n  \"expires_in\": 3920,\n  \"token_type\": \"Bearer\",\n  \"scope\": \"openid https://www.googleapis.com/auth/userinfo.email\",…",
+         "narration": "A **token** is a string that carries proof or permission. The **access_token** is a key for calling Google APIs; the **id_token** is a signed statement about who Maya is, and it is what logs her in. There is no long-lived `refresh_token` because the app didn't ask for offline access.",
+         "kind": "response",
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s1"
+          },
+          {
+           "type": "source",
+           "sourceId": "s5"
+          }
+         ]
+        },
+        {
+         "id": "s13",
+         "from": "app",
+         "to": "app",
+         "label": "Verify the ID token",
+         "payload": "signature  RS256, checked with Google's public key ✓\niss   https://accounts.google.com      ✓\naud   1234-notes.apps.googleusercontent.com ✓\nexp   in the future…",
+         "narration": "The ID token is a **JWT** (JSON Web Token): readable data plus a digital signature, like a sealed letter. The app checks that Google signed it (`iss`), that it is meant for this app (`aud`), that it hasn't expired (`exp`), and that its `nonce` matches this login. Google's public keys can be cached.",
+         "kind": "internal",
+         "state": [
+          {
+           "actor": "app",
+           "text": "identity trusted: sub 110169484474386276334"
+          }
+         ],
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s1"
+          },
+          {
+           "type": "source",
+           "sourceId": "s4"
+          },
+          {
+           "type": "source",
+           "sourceId": "s6"
+          }
+         ]
+        },
+        {
+         "id": "s14",
+         "from": "app",
+         "to": "browser",
+         "label": "Start Maya's session",
+         "payload": "302 Found\nLocation: /notes\nSet-Cookie: sid=b81e; HttpOnly; Secure; SameSite=Lax",
+         "narration": "The app finds or creates the account using **`sub`**, Google's permanent ID for Maya, since an email address can change. It then issues its own session cookie (a new ID is good practice). **Maya is logged in**, and later page visits use this cookie without repeating the flow.",
+         "kind": "response",
+         "state": [
+          {
+           "actor": "app",
+           "text": "session b81e → user with sub 1101694..."
+          },
+          {
+           "actor": "browser",
+           "text": "cookie sid=b81e stored"
+          }
+         ],
+         "refs": [
+          {
+           "type": "source",
+           "sourceId": "s1"
+          }
+         ]
+        }
+       ],
+       "branches": [
+        {
+         "id": "stolen-code",
+         "label": "Attacker steals the code",
+         "description": "Mallory gets Maya's code before it is redeemed and tries to slip it into her own login, an attack called authorization code injection. PKCE stops it.",
+         "forkAfter": "s7",
+         "steps": [
+          {
+           "id": "a1",
+           "from": "browser",
+           "to": "mallory",
+           "label": "Code leaks",
+           "payload": "leaked URL: /callback?code=4/0AbCdEf-example-code",
+           "narration": "Suppose the callback URL is exposed, for example through a log or malicious software, and never reaches NotesApp from Maya. Mallory now holds a real, unused code.",
+           "kind": "error",
+           "inferred": true
+          },
+          {
+           "id": "a2",
+           "from": "mallory",
+           "to": "app",
+           "label": "Inject code into own login",
+           "payload": "(Mallory first starts her own login)\nGET /callback?code=4/0AbCdEf-example-code\n    &state=<Mallory's own valid state>\nCookie: sid=m4l1",
+           "narration": "Mallory pairs Maya's code with her **own** session and `state`. The state check passes, because that state really is hers, so state alone does not catch this.",
+           "kind": "request",
+           "state": [
+            {
+             "actor": "app",
+             "text": "session m4l1 holds Mallory's verifier qT7m..."
+            }
+           ],
+           "refs": [
+            {
+             "type": "source",
+             "sourceId": "s4"
+            }
+           ]
+          },
+          {
+           "id": "a3",
+           "from": "app",
+           "to": "gtoken",
+           "label": "Exchange with wrong verifier",
+           "payload": "POST /token\ncode=4/0AbCdEf-example-code\ncode_verifier=qT7mX2vLpA9sKd4NwB6yHc1RjF8uGe3ZoI5nVx0MaQk\n(+ client_id, client_secret, ...)",
+           "narration": "The app does its normal job and sends the verifier stored in **Mallory's** session. Maya's verifier is locked in a different session that Mallory can't use.",
+           "kind": "request",
+           "refs": [
+            {
+             "type": "source",
+             "sourceId": "s4"
+            }
+           ]
+          },
+          {
+           "id": "a4",
+           "from": "gtoken",
+           "to": "app",
+           "label": "Reject: invalid_grant",
+           "payload": "400 Bad Request\n{ \"error\": \"invalid_grant\" }\nSHA256(qT7m...) ≠ E9Melh...",
+           "narration": "The fingerprint doesn't match the one tied to this code, so Google issues no tokens. **Without PKCE or another check binding the code to the login (such as validating `nonce`), Mallory could have been logged in as Maya.**",
+           "kind": "error",
+           "refs": [
+            {
+             "type": "source",
+             "sourceId": "s2"
+            },
+            {
+             "type": "source",
+             "sourceId": "s4"
+            }
+           ]
+          },
+          {
+           "id": "a5",
+           "from": "app",
+           "to": "mallory",
+           "label": "Login fails",
+           "payload": "401 \"Sign-in failed. Please try again.\"",
+           "narration": "NotesApp creates no logged-in session. A stolen code without its matching verifier is a torn ticket with the wrong other half.",
+           "kind": "error",
+           "inferred": true
+          }
+         ]
+        },
+        {
+         "id": "user-cancels",
+         "label": "Maya clicks Cancel",
+         "description": "Maya declines at Google's screen, so the app gets an error instead of a code.",
+         "forkAfter": "s5",
+         "steps": [
+          {
+           "id": "c1",
+           "from": "user",
+           "to": "gauth",
+           "label": "Decline access",
+           "payload": "[Cancel]",
+           "narration": "Maya decides not to share her identity with NotesApp. Consent is a real choice, so the app must handle a no.",
+           "kind": "request",
+           "refs": [
+            {
+             "type": "source",
+             "sourceId": "s5"
+            }
+           ]
+          },
+          {
+           "id": "c2",
+           "from": "gauth",
+           "to": "browser",
+           "label": "Redirect with error",
+           "payload": "302 Found\nLocation: https://notes.example.com/callback\n  ?error=access_denied&state=x7Kq2mP9vR4tLw8Z",
+           "narration": "Google sends the browser back with `error=access_denied` and **no code**. With nothing to exchange, the token endpoint is never called.",
+           "kind": "error",
+           "refs": [
+            {
+             "type": "source",
+             "sourceId": "s5"
+            }
+           ]
+          },
+          {
+           "id": "c3",
+           "from": "browser",
+           "to": "app",
+           "label": "Deliver the error",
+           "payload": "GET /callback?error=access_denied&state=x7Kq...\nCookie: sid=9f2c",
+           "narration": "The same callback receives failures too, so its code must look for `error` before expecting a `code`.",
+           "kind": "request",
+           "refs": [
+            {
+             "type": "source",
+             "sourceId": "s5"
+            }
+           ]
+          },
+          {
+           "id": "c4",
+           "from": "app",
+           "to": "browser",
+           "label": "Show login page again",
+           "payload": "200 OK\n\"Google sign-in was cancelled.\"",
+           "narration": "The app discards the one-time values and leaves Maya signed out, with a clear message. Trying again creates fresh `state`, `nonce` and verifier.",
+           "kind": "response",
+           "state": [
+            {
+             "actor": "app",
+             "text": "session 9f2c: login values deleted"
+            }
+           ],
+           "inferred": true
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   }
+  ],
+  "costUsd": 0,
   "createdAt": "2026-11-28T09:16:50.523Z",
   "updatedAt": "2026-11-28T09:18:28.575Z"
  }

@@ -146,7 +146,9 @@ export function summarize(book: schema.Book): schema.BookSummary {
     level: book.level,
     createdAt: book.createdAt,
     updatedAt: book.updatedAt,
-    chapterCount: book.chapters.length,
+    depth: book.depth,
+    agent: book.session?.agent,
+    chapterCount: book.chapters.filter((c) => c.kind !== "lead").length,
     sceneCount,
     noteCount: book.notes.filter((n) => n.kind !== "later").length,
     laterCount: book.notes.filter((n) => n.kind === "later" && !n.done).length,
@@ -172,6 +174,13 @@ export function failInterrupted(): number {
         x.error = "Interrupted (HowBook stopped). Try again.";
       });
       n++;
+    }
+  }
+  for (const b of books.all()) {
+    if (b.revising.some((r) => !r.error)) {
+      update(b.id, (x) => {
+        x.revising = x.revising.map((r) => (r.error ? r : { ...r, error: "Interrupted (HowBook stopped). Try again." }));
+      });
     }
   }
   for (const s of list()) {
