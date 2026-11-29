@@ -25,7 +25,7 @@ async function postJson(fetchFn: FetchFn, url: string, headers: Record<string, s
     method: "POST",
     headers: { "content-type": "application/json", ...headers },
     body: JSON.stringify(body),
-    signal: signal ?? AbortSignal.timeout(types.CALL_TIMEOUT_MS),
+    signal: signal ?? AbortSignal.timeout(types.callTimeoutMs()),
   });
   const text = await res.text();
   if (!res.ok) throw new types.ProviderError(`${new URL(url).host} answered ${res.status}: ${text.slice(0, 300)}`);

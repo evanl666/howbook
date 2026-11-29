@@ -6,6 +6,11 @@ import * as schema from "../src/shared/schema";
 import * as blocks from "../src/server/pipeline/blocks";
 import * as history from "../src/server/pipeline/history";
 import * as search from "../src/server/search";
+import * as tagLib from "../src/shared/tags";
+import * as prompts from "../src/server/pipeline/prompts";
+import * as cli from "../src/server/providers/cli";
+import * as webApi from "../web/src/lib/api";
+import * as place from "../web/src/lib/place";
 import * as inputs from "../src/server/inputs";
 import * as sessions from "../src/server/sessions";
 
@@ -38,7 +43,7 @@ function makeBook(over: Partial<schema.Book> = {}): schema.Book {
 }
 
 function note(id: string, anchor: schema.Anchor, kind: schema.NoteKind, text = "", hashOf?: schema.Block): schema.Note {
-  return { id, anchor, kind, text, createdAt: AT, blockHash: hashOf ? blocks.blockHash(hashOf) : undefined };
+  return { id, anchor, kind, text, createdAt: AT, blockHash: hashOf ? blocks.blockHash(hashOf) : undefined, tags: [] };
 }
 
 describe("history", () => {
@@ -54,10 +59,12 @@ describe("history", () => {
     b.chapters[0]!.blocks = [md("m9", "Totally new.")];
     history.restore(b, v.id);
     expect(b.chapters[0]!.blocks.map((x) => x.id)).toEqual(["m1", "m2"]);
-    expect(b.versions.map((x) => x.label)).toEqual(["Made it simpler", "Before going back to: Made it simpler"]);
-    // The undo itself can be undone.
+    expect(b.versions.map((x) => x.label)).toEqual(["Made it simpler", "Undid: Made it simpler"]);
+    expect(b.versions[1]!.undid).toBe(true);
+    // The undo itself can be undone: a redo, labeled as one, without stacking prefixes.
     history.restore(b, b.versions[1]!.id);
     expect(b.chapters[0]!.blocks.map((x) => x.id)).toEqual(["m9"]);
+    expect(b.versions[2]).toMatchObject({ label: "Redid: Made it simpler", undid: false });
   });
 
   it("snapshot of a missing chapter does nothing; restore of a missing version throws", () => {
@@ -154,7 +161,7 @@ describe("search", () => {
   });
 
   it("stops at SEARCH_LIMIT hits", () => {
-    const big = makeBook({ chapters: [{ id: "c1", title: "x", status: "done", blocks: Array.from({ length: 100 }, (_, i) => md(`m${i}`, "the word cache")) }] });
+    const big = makeBook({ chapters: [{ id: "c1", title: "x", status: "done", tags: [], blocks: Array.from({ length: 100 }, (_, i) => md(`m${i}`, "the word cache")) }] });
     expect(search.search("word cache", [big])).toHaveLength(search.SEARCH_LIMIT);
   });
 });
@@ -225,5 +232,137 @@ describe("sessions", () => {
     expect(sessions.titleFrom("  fix the login bug\nand more")).toBe("fix the login bug");
     expect(sessions.isNoise("<command-name>/clear</command-name>")).toBe(true);
     expect(sessions.isNoise("Build a URL shortener")).toBe(false);
+  });
+});
+
+describe("tags", () => {
+  it("normalizes a tag: no #, lower case, spaces as dashes, capped", () => {
+    expect(tagLib.normalizeTag("  #Rust Async ")).toBe("rust-async");
+    expect(tagLib.normalizeTag("x".repeat(80))).toHaveLength(tagLib.MAX_TAG_CHARS);
+  });
+
+  it("an empty or bare-# tag normalizes to ''", () => {
+    expect(tagLib.normalizeTag("")).toBe("");
+    expect(tagLib.normalizeTag(" ## ")).toBe("");
+  });
+
+  it("cleanTags drops blanks and repeats and keeps at most MAX_TAGS", () => {
+    expect(tagLib.cleanTags([])).toEqual([]);
+    expect(tagLib.cleanTags(["Go"])).toEqual(["go"]);
+    expect(tagLib.cleanTags(["Go", "#go", " ", "db"])).toEqual(["go", "db"]);
+    expect(tagLib.cleanTags(Array.from({ length: 30 }, (_, i) => `t${i}`))).toHaveLength(tagLib.MAX_TAGS);
+  });
+
+  it("old books without tags load with empty tag lists", () => {
+    const b = makeBook();
+    expect(b.tags).toEqual([]);
+    expect(b.chapters[0]!.tags).toEqual([]);
+  });
+});
+
+describe("search by tag", () => {
+  const tagged = () => {
+    const b = makeBook({ tags: ["infra"] });
+    b.chapters[1]!.tags = ["eviction"];
+    b.notes = [{ ...note("n1", { chapterId: "c1", blockId: "m1" }, "note", "check the hot keys"), tags: ["todo"] }];
+    return b;
+  };
+
+  it("splits #tags from words", () => {
+    expect(search.parseQuery("cache #Infra #infra  key")).toEqual({ words: ["cache", "key"], tags: ["infra"] });
+    expect(search.parseQuery("")).toEqual({ words: [], tags: [] });
+    expect(search.parseQuery("#")).toEqual({ words: ["#"], tags: [] });
+  });
+
+  it("tags alone list the tagged book, chapter and note", () => {
+    const b = tagged();
+    expect(search.search("#infra", [b]).map((h) => h.kind)).toEqual(["book"]);
+    expect(search.search("#eviction", [b])).toMatchObject([{ kind: "chapter", chapterId: "c2", snippet: "Eviction", length: 0 }]);
+    expect(search.search("#todo", [b])).toMatchObject([{ kind: "note", blockId: "m1" }]);
+    expect(search.search("#nope", [b])).toEqual([]);
+  });
+
+  it("words plus a tag keep only matches under that tag, inherited from chapter and book", () => {
+    const b = tagged();
+    // "key" is in c1 (m1, the note) and c2 (m3); only c2 is tagged eviction.
+    expect(search.search("key #eviction", [b]).map((h) => h.blockId)).toEqual(["m3"]);
+    // The book tag covers every part of the book.
+    expect(search.search("key #infra", [b]).length).toBe(search.search("key", [b]).length);
+  });
+});
+
+describe("reader context and prompts", () => {
+  it("readerContext lists the book's, chapters' and notes' tags", () => {
+    const b = makeBook({ tags: ["infra"] });
+    b.chapters[0]!.tags = ["basics"];
+    b.notes = [{ ...note("n1", { chapterId: "c1", blockId: "m1" }, "note", "why?"), tags: ["exam"] }];
+    const ctx = history.readerContext(b, "c1");
+    expect(ctx).toContain("infra");
+    expect(ctx).toContain("basics");
+    expect(ctx).toContain("exam");
+  });
+
+  it("refine and revise prompts tell the model not to talk to the reader in the book", () => {
+    expect(prompts.STANDALONE_RULE).toMatch(/reader/i);
+    const common = { bookTitle: "Caches", chapterTitle: "Why cache", instruction: "", sources: "", reader: "NOTE: why?", level: "beginner" as const, knows: "", language: "English", repo: false };
+    expect(prompts.refineBlockPrompt({ ...common, outline: "", target: "A cache.", action: "simpler" })).toContain(prompts.STANDALONE_RULE);
+    expect(prompts.reviseChapterPrompt({ ...common, blocks: "[m1] markdown: A cache.", kept: [], instruction: "shorter" })).toContain(prompts.STANDALONE_RULE);
+  });
+});
+
+describe("CLI failure lines", () => {
+  const base: cli.RunResult = { stdout: "", stderr: "", code: 1 };
+  it("names a timeout and a stop plainly", () => {
+    expect(cli.failureDetail("Claude Code", { ...base, code: null, timedOut: true })).toMatch(/^Claude Code took longer than \d+ min and was stopped\./);
+    expect(cli.failureDetail("Codex", { ...base, code: null, aborted: true })).toBe("Stopped.");
+  });
+
+  it("uses the last stderr line, else the exit code, never 'exit code null'", () => {
+    expect(cli.failureDetail("Codex", { ...base, stderr: "warming up\nrate limited\n\n" })).toBe("Codex stopped without an answer: rate limited");
+    expect(cli.failureDetail("Codex", base)).toBe("Codex stopped without an answer: exit code 1");
+    expect(cli.failureDetail("Codex", { ...base, code: null })).not.toContain("null");
+  });
+
+  /** Longest a stopped call may take to end: the drain window plus slack for a slow machine. */
+  const STOP_DEADLINE_MS = 4_000;
+
+  it("Stop ends the call even when something the CLI started keeps its output open", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hb-cli-"));
+    // Like Claude Code with a running tool: the CLI dies on SIGTERM, its child keeps stdout open.
+    const script = path.join(dir, "cli.sh");
+    fs.writeFileSync(script, "cat >/dev/null\necho started\nsleep 20\n");
+    const controller = new AbortController();
+    const started = Date.now();
+    const done = cli.run("/bin/bash", [script], "prompt", dir, (line) => line === "started" && controller.abort(), controller.signal);
+    const result = await done;
+    expect(result.aborted).toBe(true);
+    expect(cli.failureDetail("Claude Code", result)).toBe("Stopped.");
+    expect(Date.now() - started).toBeLessThan(STOP_DEADLINE_MS);
+  }, 30_000);
+});
+
+describe("selection bar placement", () => {
+  const reader = { left: 232, right: 1100 };
+  it("stays over the selection in the middle of the reader", () => {
+    expect(place.barCenter(600, 480, reader, 8)).toBe(600);
+  });
+  it("never spills over the chapter list or the margin", () => {
+    // The 480px bar over a word at the reader's left edge used to start under the chapter list.
+    expect(place.barCenter(356, 480, reader, 8) - 240).toBe(240);
+    expect(place.barCenter(1090, 480, reader, 8) + 240).toBe(1092);
+  });
+  it("centres on a reader narrower than the bar", () => {
+    expect(place.barCenter(300, 480, { left: 100, right: 400 }, 8)).toBe(250);
+  });
+});
+
+describe("live page updates", () => {
+  it("newer keeps the later save, so a late reply cannot undo a newer one", () => {
+    const old = { updatedAt: "2026-01-01T00:00:01.000Z", v: 1 };
+    const fresh = { updatedAt: "2026-01-01T00:00:02.000Z", v: 2 };
+    expect(webApi.newer(fresh, old)).toBe(fresh);
+    expect(webApi.newer(old, fresh)).toBe(fresh);
+    expect(webApi.newer(undefined, old)).toBe(old);
+    expect(webApi.newer(old, { ...old, v: 3 }).v).toBe(3);
   });
 });

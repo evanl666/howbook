@@ -2,6 +2,8 @@ import * as React from "react";
 import * as look from "../../../src/shared/look";
 import type * as schema from "../../../src/shared/schema";
 import * as api from "../lib/api";
+import * as hash from "../lib/hash";
+import * as place from "../lib/place";
 import * as router from "../lib/router";
 import * as toastLib from "../lib/toast";
 import { BlockView, type BlockHandlers } from "../components/Blocks";
@@ -9,6 +11,7 @@ import { Icon } from "../components/Icon";
 import { highlight, Markdown, MdContext } from "../components/Markdown";
 import * as refine from "../components/Refine";
 import { ScenePlayer } from "../components/ScenePlayer";
+import { TagEditor } from "../components/Tags";
 import { Menu, PageHead, ProgressFeed, SourceList, useElapsed } from "./FlowPage";
 
 type Tab = "ask" | "notes" | "history";
@@ -25,6 +28,12 @@ const MAX_QUOTE_CHARS = 600;
 const CODE_CONTEXT_LINES = 30;
 /** Delay before jumping to a search hit, so diagrams have laid out and the scroll lands right. */
 const ARRIVE_SCROLL_MS = 350;
+/** Room above a selection the bar needs (sticky page head plus the bar); with less, the bar opens below the selection. */
+const SEL_BAR_ROOM_PX = 110;
+/** Gap kept between the selection bar and the edges of the reading column. */
+const SEL_BAR_EDGE_PX = 8;
+/** Pause in typing after which a note saves itself: short enough that closing the tab loses nothing, long enough not to save every key. */
+const NOTE_SAVE_MS = 700;
 /** Reading pace used for the "min read" estimate. */
 const WORDS_PER_MINUTE = 220;
 
@@ -46,20 +55,6 @@ const NOTE_KIND: Record<schema.NoteKind, { label: string; icon: string; color: s
 const MODE_LABEL: Record<schema.BookMode, string> = { topic: "From a topic", text: "From your text", repo: "From code", session: "From an agent session", diagram: "From a diagram" };
 const LENGTH_LABEL: Record<string, string> = { short: "Short · 3 chapters", standard: "Standard · 5–6 chapters", deep: "Deep · 8–10 chapters" };
 const LEVEL_LABEL: Record<schema.Level, string> = { beginner: "For beginners", intermediate: "Some background", expert: "Expert" };
-
-async function sha1Short(text: string): Promise<string> {
-  const buf = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(text));
-  return [...new Uint8Array(buf)]
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("")
-    .slice(0, 12);
-}
-
-/** Same hash as the server's `blockHash`: the block without its id. */
-async function blockHash(block: schema.Block): Promise<string> {
-  const { id: _id, ...rest } = block;
-  return sha1Short(JSON.stringify(rest));
-}
 
 function findBlock(book: schema.Book, anchor: schema.Anchor): schema.Block | undefined {
   return book.chapters.find((c) => c.id === anchor.chapterId)?.blocks.find((b) => b.id === anchor.blockId);
@@ -142,14 +137,23 @@ export function BookPage({ id }: { id: string }) {
   const [marginOpen, setMarginOpen] = React.useState(true);
   const [pending, setPending] = React.useState<Pending | null>(null);
   const [drawer, setDrawer] = React.useState<CodeRef | null>(null);
-  const [sel, setSel] = React.useState<{ x: number; y: number; anchor: schema.Anchor } | null>(null);
+  const [sel, setSel] = React.useState<{ x: number; y: number; below: boolean; anchor: schema.Anchor } | null>(null);
   const [hashes, setHashes] = React.useState<Map<string, string>>(new Map());
   const [focusNote, setFocusNote] = React.useState<string | null>(null);
   const [activeChapter, setActiveChapter] = React.useState("");
   const [refining, setRefining] = React.useState<refine.Target | null>(null);
   const [editing, setEditing] = React.useState<refine.Target | null>(null);
   const [revisingChapter, setRevisingChapter] = React.useState<string | null>(null);
+  const [tagging, setTagging] = React.useState<string | null>(null);
   const readerRef = React.useRef<HTMLDivElement>(null);
+  const selBarRef = React.useRef<HTMLDivElement>(null);
+  // Centred on the selection, but kept inside the reader so it never covers the chapter list or the margin.
+  React.useLayoutEffect(() => {
+    const bar = selBarRef.current;
+    const column = readerRef.current?.getBoundingClientRect();
+    if (!bar || !sel || !column) return;
+    bar.style.left = `${place.barCenter(sel.x, bar.offsetWidth, column, SEL_BAR_EDGE_PX)}px`;
+  }, [sel]);
 
   const md = React.useMemo(() => ({ sources: book?.sources ?? [], glossary: book?.glossary ?? [] }), [book?.sources, book?.glossary]);
 
@@ -159,7 +163,7 @@ export function BookPage({ id }: { id: string }) {
     let live = true;
     void (async () => {
       const m = new Map<string, string>();
-      for (const c of book.chapters) for (const b of c.blocks) m.set(b.id, await blockHash(b));
+      for (const c of book.chapters) for (const b of c.blocks) m.set(b.id, await hash.blockHash(b));
       if (live) setHashes(m);
     })();
     return () => {
@@ -239,9 +243,11 @@ export function BookPage({ id }: { id: string }) {
       const chapter = el?.closest("[data-chapter-id]") as HTMLElement | null;
       if (!el || !chapter || !readerRef.current?.contains(el)) return setSel(null);
       const rect = range.getBoundingClientRect();
+      const below = rect.top < SEL_BAR_ROOM_PX;
       setSel({
         x: rect.left + rect.width / 2,
-        y: rect.top,
+        y: below ? rect.bottom : rect.top,
+        below,
         anchor: { chapterId: chapter.dataset.chapterId!, blockId: block?.dataset.blockId, quote: text.slice(0, MAX_QUOTE_CHARS) },
       });
     });
@@ -301,7 +307,15 @@ export function BookPage({ id }: { id: string }) {
   const minutes = Math.max(1, Math.round(wordCount(book) / WORDS_PER_MINUTE));
   const writing = book.status === "researching" || book.status === "writing";
   const doneCount = body.filter((c) => c.status === "done").length;
-  const origin = book.session ? `${look.AGENT_LABEL[book.session.agent]} session` : book.repo ? `From ${book.repo.name}` : MODE_LABEL[book.mode];
+  const origin = book.session
+    ? `${look.AGENT_LABEL[book.session.agent]} session`
+    : book.repo
+      ? `From ${book.repo.name}`
+      : book.materialKind === "pdf"
+        ? "From a PDF"
+        : book.materialKind === "link"
+          ? "From a link"
+          : MODE_LABEL[book.mode];
 
   const isAt = (t: refine.Target | null, c: schema.Chapter, b: schema.Block) => t?.chapterId === c.id && t.blockId === b.id;
   const renderBlock = (c: schema.Chapter, b: schema.Block, content?: React.ReactNode) => {
@@ -456,12 +470,13 @@ export function BookPage({ id }: { id: string }) {
                 <div className="kicker">
                   <span className="chip">{origin}</span>
                   <span>{LEVEL_LABEL[book.level]}</span>
-                  {body.length > 0 && <span>· {body.length} chapters</span>}
-                  {scenes > 0 && <span>· {scenes} diagrams</span>}
+                  {body.length > 0 && <span>· {plural(body.length, "chapter")}</span>}
+                  {scenes > 0 && <span>· {plural(scenes, "diagram")}</span>}
                   {doneCount > 0 && <span>· {minutes} min read</span>}
                 </div>
-                <h1>{book.title}</h1>
+                <BookTitle book={book} set={set} />
                 {book.subtitle && <p className="subtitle">{book.subtitle}</p>}
+                <TagEditor tags={book.tags} label="Tag this book" onChange={(tags) => api.patch<{ book: schema.Book }>(`/api/books/${book.id}`, { tags }).then((r) => set(r.book))} />
                 {writing && body.length > 0 && <WritingLine book={book} />}
               </header>
 
@@ -496,7 +511,21 @@ export function BookPage({ id }: { id: string }) {
                         <Icon name="wand" size={15} />
                       </button>
                     )}
+                    {!c.tags.length && tagging !== c.id && (
+                      <button className="icon ch-revise" title="Tag this chapter" aria-label="Tag this chapter" onClick={() => setTagging(c.id)}>
+                        <Icon name="tag" size={15} />
+                      </button>
+                    )}
                   </h2>
+                  {(c.tags.length > 0 || tagging === c.id) && (
+                    <TagEditor
+                      tags={c.tags}
+                      label="Tag this chapter"
+                      open={tagging === c.id}
+                      onClose={() => setTagging(null)}
+                      onChange={(tags) => api.patch<{ book: schema.Book }>(`/api/books/${book.id}/chapters/${c.id}`, { tags }).then((r) => set(r.book))}
+                    />
+                  )}
                   {revisingChapter === c.id && <refine.ChapterRevise book={book} chapter={c} set={set} onClose={() => setRevisingChapter(null)} />}
                   {book.revising
                     .filter((r) => r.chapterId === c.id && !r.blockId)
@@ -586,7 +615,7 @@ export function BookPage({ id }: { id: string }) {
       </div>
 
       {sel && (
-        <div className="sel-bar" style={{ left: sel.x, top: sel.y }} onMouseDown={(e) => e.preventDefault()}>
+        <div ref={selBarRef} className={`sel-bar${sel.below ? " below" : ""}`} style={{ left: sel.x, top: sel.y }} onMouseDown={(e) => e.preventDefault()}>
           <button onClick={() => void addNote(sel.anchor, "highlight")}>
             <Icon name="highlighter" size={14} />
             Highlight
@@ -761,6 +790,46 @@ function LeadSection({
 function phaseStart(book: schema.Book): string {
   const grew = [...book.progress].reverse().find((p) => p.text.startsWith("Growing into"));
   return grew?.at ?? book.createdAt;
+}
+
+/** "1 chapter", "3 chapters". */
+function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
+
+/** The book's title; click to rename it. A renamed book keeps its name when it grows. */
+function BookTitle({ book, set }: { book: schema.Book; set: (b: schema.Book) => void }) {
+  const toast = toastLib.useToast();
+  const [editing, setEditing] = React.useState(false);
+  const [text, setText] = React.useState(book.title);
+  if (!editing)
+    return (
+      <h1 className="book-title" title="Click to rename" onClick={() => (setText(book.title), setEditing(true))}>
+        {book.title}
+      </h1>
+    );
+  const save = () => {
+    setEditing(false);
+    if (!text.trim() || text.trim() === book.title) return;
+    void api
+      .patch<{ book: schema.Book }>(`/api/books/${book.id}`, { title: text })
+      .then((r) => set(r.book))
+      .catch((e: Error) => toast(e.message));
+  };
+  return (
+    <input
+      className="title-input"
+      value={text}
+      autoFocus
+      aria-label="Book title"
+      onChange={(e) => setText(e.target.value)}
+      onBlur={save}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") save();
+        if (e.key === "Escape") setEditing(false);
+      }}
+    />
+  );
 }
 
 function WritingLine({ book }: { book: schema.Book }) {
@@ -958,6 +1027,8 @@ function ThreadView(props: {
 
 function NotesPanel({ book, hashes, set, focusNote, onFocused }: { book: schema.Book; hashes: Map<string, string>; set: (b: schema.Book) => void; focusNote: string | null; onFocused: () => void }) {
   const [filter, setFilter] = React.useState<schema.NoteKind | "all">("all");
+  const [tag, setTag] = React.useState<string | null>(null);
+  const allTags = [...new Set(book.notes.flatMap((n) => n.tags))].sort();
   const order = new Map<string, number>();
   let k = 0;
   for (const c of book.chapters) {
@@ -965,7 +1036,7 @@ function NotesPanel({ book, hashes, set, focusNote, onFocused }: { book: schema.
     for (const b of c.blocks) order.set(b.id, k++);
   }
   const notes = book.notes
-    .filter((n) => filter === "all" || n.kind === filter)
+    .filter((n) => (filter === "all" || n.kind === filter) && (!tag || !allTags.includes(tag) || n.tags.includes(tag)))
     .sort((a, b) => (order.get(a.anchor.blockId ?? a.anchor.chapterId) ?? 0) - (order.get(b.anchor.blockId ?? b.anchor.chapterId) ?? 0));
   const counts = (kind: schema.NoteKind) => book.notes.filter((n) => n.kind === kind).length;
   if (!book.notes.length)
@@ -991,6 +1062,15 @@ function NotesPanel({ book, hashes, set, focusNote, onFocused }: { book: schema.
             ) : null,
           )}
         </div>
+        {allTags.length > 0 && (
+          <div className="tag-filter" role="group" aria-label="Filter notes by tag">
+            {allTags.map((t) => (
+              <button key={t} className={`tag${tag === t ? " on" : ""}`} onClick={() => setTag(tag === t ? null : t)} aria-pressed={tag === t}>
+                #{t}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
       {notes.map((n) => (
         <NoteCard key={n.id} note={n} book={book} stale={!!n.blockHash && !!n.anchor.blockId && hashes.has(n.anchor.blockId) && hashes.get(n.anchor.blockId) !== n.blockHash} set={set} focus={focusNote === n.id} onFocused={onFocused} />
@@ -1000,10 +1080,48 @@ function NotesPanel({ book, hashes, set, focusNote, onFocused }: { book: schema.
 }
 
 function NoteCard({ note, book, stale, set, focus, onFocused }: { note: schema.Note; book: schema.Book; stale: boolean; set: (b: schema.Book) => void; focus: boolean; onFocused: () => void }) {
+  const toast = toastLib.useToast();
   const [text, setText] = React.useState(note.text);
   const ref = React.useRef<HTMLTextAreaElement>(null);
   const kind = NOTE_KIND[note.kind];
-  React.useEffect(() => setText(note.text), [note.text]);
+  // What the server has, and what is typed: a save from another tab only replaces the text when nothing here is unsaved.
+  const saved = React.useRef(note.text);
+  const typed = React.useRef(note.text);
+  typed.current = text;
+  const url = `/api/books/${book.id}/notes/${note.id}`;
+  React.useEffect(() => {
+    if (typed.current === saved.current) setText(note.text);
+    saved.current = note.text;
+  }, [note.text]);
+  const flush = React.useCallback(
+    (keepalive = false) => {
+      const body = typed.current;
+      if (body === saved.current) return;
+      saved.current = body;
+      if (keepalive) {
+        void fetch(url, { method: "PATCH", keepalive: true, headers: { "content-type": "application/json" }, body: JSON.stringify({ text: body }) });
+        return;
+      }
+      void api
+        .patch<{ book: schema.Book }>(url, { text: body })
+        .then((r) => set(r.book))
+        .catch((e: Error) => toast(e.message));
+    },
+    [url, set, toast],
+  );
+  React.useEffect(() => {
+    if (text === saved.current) return;
+    const timer = setTimeout(() => flush(), NOTE_SAVE_MS);
+    return () => clearTimeout(timer);
+  }, [text, flush]);
+  React.useEffect(() => {
+    const leave = () => flush(true);
+    window.addEventListener("pagehide", leave);
+    return () => {
+      window.removeEventListener("pagehide", leave);
+      leave();
+    };
+  }, [flush]);
   React.useEffect(() => {
     if (focus) {
       ref.current?.focus();
@@ -1042,14 +1160,18 @@ function NoteCard({ note, book, stale, set, focus, onFocused }: { note: schema.N
           value={text}
           rows={Math.min(8, Math.max(1, Math.ceil(text.length / 38)))}
           onChange={(e) => setText(e.target.value)}
-          onBlur={() => text !== note.text && void save({ text })}
+          onBlur={() => flush()}
           placeholder={note.kind === "card" ? (note.front ?? "Question to ask yourself later…") : "Write a note…"}
         />
       ) : null}
+      <TagEditor compact tags={note.tags} label="Tag this note" onChange={(tags) => save({ tags })} />
       {stale && (
         <div className="stale">
           <Icon name="refresh" size={12} />
-          The book changed here since you wrote this.
+          <span style={{ flex: 1 }}>The book changed here since you wrote this.</span>
+          <button className="text small" onClick={() => void save({ confirm: true }).catch((e: Error) => toast(e.message))} title="The note still fits the new text">
+            Still right
+          </button>
         </div>
       )}
     </div>

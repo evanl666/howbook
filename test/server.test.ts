@@ -196,3 +196,209 @@ describe("API with the mock provider", () => {
     expect((await call("POST", `/api/books/${id}/grow`, {})).status).toBe(409);
   });
 });
+
+describe("keeping a knowledge base (bug bash regressions)", () => {
+  type Opts = import("../src/server/providers/types").CompleteOptions;
+  type Result = import("../src/server/providers/types").CompleteResult;
+  let hashOf: (b: any) => string;
+  let mockProvider: { complete: (o: Opts) => Promise<Result> };
+
+  beforeAll(async () => {
+    const blocksMod = await import("../src/server/pipeline/blocks");
+    hashOf = blocksMod.blockHash;
+    const providers = await import("../src/server/providers/index");
+    mockProvider = providers.all().get("mock") as unknown as typeof mockProvider;
+  });
+
+  /** Makes the mock answer prompts containing `match` with `reply` while `fn` runs. */
+  async function withReply<T>(match: string, reply: (o: Opts) => Promise<Result>, fn: () => Promise<T>): Promise<T> {
+    const original = mockProvider.complete.bind(mockProvider);
+    const spy = vi.spyOn(mockProvider, "complete").mockImplementation((o: Opts) => (o.prompt.includes(match) ? reply(o) : original(o)));
+    try {
+      return await fn();
+    } finally {
+      spy.mockRestore();
+    }
+  }
+  const json = (v: unknown) => async (): Promise<Result> => ({ text: JSON.stringify(v), costUsd: 0 });
+
+  async function newBook(prompt: string, depth: "full" | "quick" = "full"): Promise<string> {
+    return (await call("POST", "/api/books", { mode: "topic", prompt, level: "beginner", depth })).data.book.id as string;
+  }
+  /** The book once nothing is being written or changed (failed changes may stay listed). */
+  const ready = (id: string) =>
+    until(async () => {
+      const b = (await call("GET", `/api/books/${id}`)).data.book;
+      return b.status === "ready" && !b.revising.some((x: any) => !x.error) ? b : undefined;
+    });
+  const bodyChapter = (b: any) => b.chapters.find((c: any) => c.kind !== "lead");
+  const blockIn = (b: any, blockId: string) => b.chapters.flatMap((c: any) => c.blocks).find((x: any) => x.id === blockId);
+
+  it("tags a book, a chapter and a note; tags survive a refine and a revise and filter search and the library", async () => {
+    const id = await newBook("tagging caches");
+    let book = await ready(id);
+    const ch = bodyChapter(book);
+    const target = ch.blocks.find((b: any) => b.type === "markdown");
+
+    expect((await call("PATCH", `/api/books/${id}`, { tags: ["#Infra", "infra", " "] })).data.book.tags).toEqual(["infra"]);
+    const chTagged = await call("PATCH", `/api/books/${id}/chapters/${ch.id}`, { tags: ["Basics"] });
+    expect(chTagged.data.book.chapters.find((c: any) => c.id === ch.id).tags).toEqual(["basics"]);
+    expect((await call("PATCH", `/api/books/${id}/chapters/nope`, { tags: ["x"] })).status).toBe(409);
+    const n = await call("POST", `/api/books/${id}/notes`, { anchor: { chapterId: ch.id, blockId: target.id }, kind: "note", text: "remember", tags: ["Exam Prep"] });
+    expect(n.data.note.tags).toEqual(["exam-prep"]);
+    const later = await call("PATCH", `/api/books/${id}/notes/${n.data.note.id}`, { tags: ["exam-prep", "Week 1"] });
+    expect(later.data.book.notes[0].tags).toEqual(["exam-prep", "week-1"]);
+
+    await call("POST", `/api/books/${id}/blocks/${target.id}/refine`, { chapterId: ch.id, action: "simpler" });
+    book = await ready(id);
+    await call("POST", `/api/books/${id}/chapters/${ch.id}/revise`, { instruction: "shorter" });
+    book = await ready(id);
+    expect(book.revising).toEqual([]);
+    expect(book.tags).toEqual(["infra"]);
+    expect(book.chapters.find((c: any) => c.id === ch.id).tags).toEqual(["basics"]);
+    expect(book.notes[0].tags).toEqual(["exam-prep", "week-1"]);
+
+    const row = (await call("GET", "/api/books")).data.books.find((b: any) => b.id === id);
+    expect(row.tags).toEqual(["infra"]);
+    expect(row.innerTags.sort()).toEqual(["basics", "exam-prep", "week-1"]);
+    expect((await call("GET", "/api/search?q=%23week-1")).data.hits).toMatchObject([{ bookId: id, kind: "note" }]);
+    expect((await call("GET", "/api/search?q=%23basics")).data.hits).toMatchObject([{ bookId: id, kind: "chapter", chapterId: ch.id }]);
+  });
+
+  it("undoing an older change puts back only its part, can be redone, and offers the whole chapter when the part changed since", async () => {
+    const id = await newBook("undo one part");
+    let book = await ready(id);
+    const ch = bodyChapter(book);
+    const a = ch.blocks.find((b: any) => b.type === "markdown");
+    const bId = ch.blocks.find((b: any) => b.type === "callout").id;
+    await call("POST", `/api/books/${id}/blocks/${a.id}/refine`, { chapterId: ch.id, action: "simpler" });
+    book = await ready(id);
+    const vA = book.versions.at(-1);
+    await call("POST", `/api/books/${id}/blocks/${bId}/refine`, { chapterId: ch.id, action: "simpler" });
+    book = await ready(id);
+    const vB = book.versions.at(-1);
+    expect(blockIn(book, bId).md).toContain("fingerprint");
+
+    // Undo the older change: A comes back, the later change to B stays.
+    book = (await call("POST", `/api/books/${id}/versions/${vA.id}/restore`)).data.book;
+    expect(blockIn(book, a.id).md).toBe(a.md);
+    expect(blockIn(book, bId).md).toContain("fingerprint");
+    expect(book.versions.at(-1)).toMatchObject({ label: `Undid: ${vA.label}`, undid: true });
+
+    // Redo it.
+    book = (await call("POST", `/api/books/${id}/versions/${book.versions.at(-1).id}/restore`)).data.book;
+    expect(blockIn(book, a.id).md).toContain("fingerprint");
+    expect(book.versions.at(-1).label).toBe(`Redid: ${vA.label}`);
+
+    // B edited by hand since: undoing B's AI change alone is refused, with a code the page acts on.
+    await call("PATCH", `/api/books/${id}/blocks/${bId}`, { chapterId: ch.id, md: "My own words." });
+    const refused = await call("POST", `/api/books/${id}/versions/${vB.id}/restore`);
+    expect(refused.status).toBe(409);
+    expect(refused.data.code).toBe("changed-since");
+    const whole = await call("POST", `/api/books/${id}/versions/${vB.id}/restore`, { whole: true });
+    expect(whole.status).toBe(200);
+    expect(blockIn(whole.data.book, bId).type).toBe("callout");
+  });
+
+  it("refuses a hand edit made on an older copy of the part", async () => {
+    const id = await newBook("stale edits");
+    const book = await ready(id);
+    const ch = bodyChapter(book);
+    const a = ch.blocks.find((b: any) => b.type === "markdown");
+    const stale = await call("PATCH", `/api/books/${id}/blocks/${a.id}`, { chapterId: ch.id, md: "Mine.", baseHash: "0123456789ab" });
+    expect(stale.status).toBe(409);
+    expect(stale.data.code).toBe("stale-edit");
+    const fresh = await call("PATCH", `/api/books/${id}/blocks/${a.id}`, { chapterId: ch.id, md: "Mine.", baseHash: hashOf(a) });
+    expect(fresh.status).toBe(200);
+    expect(blockIn(fresh.data.book, a.id).md).toBe("Mine.");
+  });
+
+  it("never turns a diagram into text; a failed change keeps what was asked and can be tried again", async () => {
+    const id = await newBook("strict diagrams");
+    let book = await ready(id);
+    const ch = bodyChapter(book);
+    const a = ch.blocks.find((b: any) => b.type === "markdown");
+    const scene = ch.blocks.find((b: any) => b.type === "scene");
+    const textOnly = json({ blocks: [{ type: "markdown", md: "Just words." }], summary: "Done." });
+
+    await withReply("wants one part of chapter", textOnly, async () => {
+      await call("POST", `/api/books/${id}/blocks/${a.id}/refine`, { chapterId: ch.id, action: "diagram" });
+      book = await ready(id);
+      await call("POST", `/api/books/${id}/blocks/${scene.id}/refine`, { chapterId: ch.id, action: "simpler" });
+      book = await ready(id);
+    });
+    const now = book.chapters.find((c: any) => c.id === ch.id);
+    expect(now.blocks.map((b: any) => b.type)).toEqual(ch.blocks.map((b: any) => b.type));
+    expect(blockIn(book, scene.id)).toEqual(scene);
+    expect(book.revising).toHaveLength(2);
+    expect(book.revising.find((r: any) => r.blockId === a.id)).toMatchObject({ request: { kind: "block", action: "diagram" } });
+
+    expect((await call("POST", `/api/books/${id}/revising/retry`, { chapterId: ch.id, blockId: a.id })).status).toBe(200);
+    book = await ready(id);
+    const after = book.chapters.find((c: any) => c.id === ch.id).blocks;
+    expect(after[after.findIndex((b: any) => b.id === a.id) + 1].type).toBe("scene");
+    expect(book.revising.map((r: any) => r.blockId)).toEqual([scene.id]);
+    expect((await call("POST", `/api/books/${id}/revising/retry`, { chapterId: ch.id, blockId: a.id })).status).toBe(409);
+  });
+
+  it("rejects a chapter rewrite that drops a part the reader kept", async () => {
+    const id = await newBook("kept parts");
+    let book = await ready(id);
+    const ch = bodyChapter(book);
+    const a = ch.blocks.find((b: any) => b.type === "markdown");
+    await call("PATCH", `/api/books/${id}/blocks/${a.id}`, { chapterId: ch.id, kept: true });
+    await withReply("revised.\n", json({ blocks: [{ type: "markdown", md: "All new." }], summary: "Rewrote it." }), async () => {
+      await call("POST", `/api/books/${id}/chapters/${ch.id}/revise`, { instruction: "shorter" });
+      book = await ready(id);
+    });
+    expect(book.chapters.find((c: any) => c.id === ch.id).blocks).toEqual(ch.blocks);
+    expect(book.revising).toMatchObject([{ chapterId: ch.id, request: { kind: "chapter", instruction: "shorter" } }]);
+    expect(book.revising[0].error).toBeTruthy();
+  });
+
+  it("stops a change that hangs, leaving the part as it was", async () => {
+    const id = await newBook("stopping");
+    let book = await ready(id);
+    const ch = bodyChapter(book);
+    const a = ch.blocks.find((b: any) => b.type === "markdown");
+    const hang = (o: Opts) =>
+      new Promise<Result>((_, reject) => o.signal?.addEventListener("abort", () => reject(new Error("Stopped."))));
+    await withReply("wants one part of chapter", hang, async () => {
+      const started = await call("POST", `/api/books/${id}/blocks/${a.id}/refine`, { chapterId: ch.id, action: "expand" });
+      expect(started.data.book.revising).toHaveLength(1);
+      expect((await call("POST", `/api/books/${id}/revising/stop`, { chapterId: ch.id, blockId: a.id })).status).toBe(200);
+      book = await ready(id);
+    });
+    expect(book.revising).toEqual([]);
+    expect(blockIn(book, a.id)).toEqual(a);
+  });
+
+  it("a note flagged after its text changed can be confirmed as still right", async () => {
+    const id = await newBook("confirm notes");
+    let book = await ready(id);
+    const ch = bodyChapter(book);
+    const a = ch.blocks.find((b: any) => b.type === "markdown");
+    const n = (await call("POST", `/api/books/${id}/notes`, { anchor: { chapterId: ch.id, blockId: a.id }, kind: "highlight" })).data.note;
+    await call("POST", `/api/books/${id}/blocks/${a.id}/refine`, { chapterId: ch.id, action: "simpler" });
+    book = await ready(id);
+    // A highlight with no quote stays on the block but is flagged: its text changed.
+    expect(book.notes[0].blockHash).not.toBe(hashOf(blockIn(book, a.id)));
+    const ok = await call("PATCH", `/api/books/${id}/notes/${n.id}`, { confirm: true });
+    expect(ok.data.book.notes[0].blockHash).toBe(hashOf(blockIn(ok.data.book, a.id)));
+  });
+
+  it("a book the reader renamed keeps its name when it grows; a blank name is refused", async () => {
+    const id = await newBook("rename me", "quick");
+    await ready(id);
+    expect((await call("PATCH", `/api/books/${id}`, { title: "  " })).status).toBe(400);
+    expect((await call("PATCH", `/api/books/${id}`, { title: "My cookie notes" })).data.book.title).toBe("My cookie notes");
+    await call("POST", `/api/books/${id}/grow`, {});
+    const full = await until(async () => {
+      const b = (await call("GET", `/api/books/${id}`)).data.book;
+      return b.status === "ready" && b.depth === "full" ? b : undefined;
+    });
+    expect(full.chapters.length).toBeGreaterThan(1);
+    expect(full.title).toBe("My cookie notes");
+  });
+});
+

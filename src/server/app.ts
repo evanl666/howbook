@@ -7,9 +7,11 @@ import * as honoStreaming from "hono/streaming";
 import * as z from "zod";
 import * as review from "../shared/review";
 import * as schema from "../shared/schema";
+import * as tagLib from "../shared/tags";
 import * as examples from "./examples";
 import * as exporter from "./export";
 import * as blocks from "./pipeline/blocks";
+import * as history from "./pipeline/history";
 import * as flowPipeline from "./pipeline/flow";
 import * as generate from "./pipeline/generate";
 import * as refine from "./pipeline/refine";
@@ -46,8 +48,8 @@ const MIME: Record<string, string> = {
   ".ico": "image/x-icon",
 };
 
-function fail(c: hono.Context, message: string, status: 400 | 404 | 409 | 500 = 400) {
-  return c.json({ error: message }, status);
+function fail(c: hono.Context, message: string, status: 400 | 404 | 409 | 500 = 400, code?: string) {
+  return c.json({ error: message, ...(code ? { code } : {}) }, status);
 }
 
 async function body<T>(c: hono.Context, shape: z.ZodType<T>): Promise<T> {
@@ -63,6 +65,7 @@ class HttpError extends Error {
   constructor(
     message: string,
     readonly status: 400 | 404 | 409 = 400,
+    readonly code?: string,
   ) {
     super(message);
   }
@@ -150,8 +153,17 @@ const NewFlowBody = z.object({
   provider: z.string().optional(),
 });
 
-const NoteBody = z.object({ anchor: schema.Anchor, kind: schema.NoteKind, text: z.string().default("") });
-const NotePatch = z.object({ text: z.string().optional(), done: z.boolean().optional(), kind: schema.NoteKind.optional(), grade: z.enum(["again", "good", "easy"]).optional() });
+const TagList = z.array(z.string()).max(tagLib.MAX_TAGS * 2);
+const NoteBody = z.object({ anchor: schema.Anchor, kind: schema.NoteKind, text: z.string().default(""), tags: TagList.optional() });
+const NotePatch = z.object({
+  text: z.string().optional(),
+  done: z.boolean().optional(),
+  kind: schema.NoteKind.optional(),
+  grade: z.enum(["again", "good", "easy"]).optional(),
+  tags: TagList.optional(),
+  /** The reader says the note still fits the changed text: it stops being flagged. */
+  confirm: z.boolean().optional(),
+});
 
 /** Builds the app. Exported for tests, which call `app.request` directly. */
 export function createApp(): hono.Hono {
@@ -169,11 +181,22 @@ export function createApp(): hono.Hono {
   });
 
   app.onError((err, c) => {
-    if (err instanceof HttpError) return fail(c, err.message, err.status);
+    if (err instanceof HttpError) return fail(c, err.message, err.status, err.code);
     return fail(c, err.message || "Something went wrong.", 500);
   });
 
   app.get("/api/providers", async (c) => c.json({ providers: await providers.statuses() }));
+
+  /** Runs a change; what it refuses (busy, gone, changed meanwhile) answers 409 with its reason. */
+  const conflict = async <T>(work: () => T | Promise<T>): Promise<T> => {
+    try {
+      return await work();
+    } catch (e) {
+      if (e instanceof HttpError) throw e;
+      const code = e instanceof history.ChangedSinceError ? "changed-since" : e instanceof refine.StaleEditError ? "stale-edit" : undefined;
+      throw new HttpError((e as Error).message, 409, code);
+    }
+  };
 
   // Books
   app.get("/api/books", (c) => c.json({ books: store.list() }));
@@ -192,9 +215,34 @@ export function createApp(): hono.Hono {
     return c.json({ ok: store.remove(c.req.param("id")) });
   });
   app.patch("/api/books/:id", async (c) => {
-    const patch = await body(c, z.object({ title: z.string().min(1).optional(), subtitle: z.string().optional() }));
+    const patch = await body(c, z.object({ title: z.string().optional(), subtitle: z.string().optional(), tags: TagList.optional() }));
     needBook(c.req.param("id"));
-    return c.json({ book: store.update(c.req.param("id"), (b) => ({ ...b, ...patch })) });
+    if (patch.title !== undefined && !patch.title.trim()) throw new HttpError("A book needs a title.");
+    return c.json({
+      book: store.update(c.req.param("id"), (b) => {
+        if (patch.title !== undefined) {
+          b.title = patch.title.trim();
+          b.titleByReader = true;
+        }
+        if (patch.subtitle !== undefined) b.subtitle = patch.subtitle.trim();
+        if (patch.tags) b.tags = tagLib.cleanTags(patch.tags);
+      }),
+    });
+  });
+  app.patch("/api/books/:id/chapters/:chapterId", async (c) => {
+    const patch = await body(c, z.object({ title: z.string().optional(), tags: TagList.optional() }));
+    needBook(c.req.param("id"));
+    if (patch.title !== undefined && !patch.title.trim()) throw new HttpError("A chapter needs a title.");
+    return c.json({
+      book: await conflict(() =>
+        store.update(c.req.param("id"), (b) => {
+          const ch = b.chapters.find((x) => x.id === c.req.param("chapterId"));
+          if (!ch) throw new Error("That chapter no longer exists.");
+          if (patch.title !== undefined) ch.title = patch.title.trim();
+          if (patch.tags) ch.tags = tagLib.cleanTags(patch.tags);
+        }),
+      ),
+    });
   });
   app.post("/api/books/:id/retry", async (c) => {
     try {
@@ -231,13 +279,6 @@ export function createApp(): hono.Hono {
     }
   });
   // Changing a finished book: one part, a chapter, by hand; keeping, undoing.
-  const conflict = async <T>(work: () => T | Promise<T>): Promise<T> => {
-    try {
-      return await work();
-    } catch (e) {
-      throw new HttpError((e as Error).message, 409);
-    }
-  };
   app.post("/api/books/:id/blocks/:blockId/refine", async (c) => {
     const input = await body(
       c,
@@ -265,6 +306,7 @@ export function createApp(): hono.Hono {
         label: z.string().optional(),
         narration: z.string().optional(),
         kept: z.boolean().optional(),
+        baseHash: z.string().optional(),
       }),
     );
     needBook(c.req.param("id"));
@@ -282,14 +324,27 @@ export function createApp(): hono.Hono {
     needBook(c.req.param("id"));
     return c.json({ book: await conflict(() => refine.reviseChapter(c.req.param("id"), c.req.param("chapterId"), input.instruction, input)) });
   });
+  const Part = z.object({ chapterId: z.string(), blockId: z.string().optional() });
   app.post("/api/books/:id/revising/dismiss", async (c) => {
-    const input = await body(c, z.object({ chapterId: z.string(), blockId: z.string().optional() }));
+    const input = await body(c, Part);
     needBook(c.req.param("id"));
     return c.json({ book: refine.dismiss(c.req.param("id"), input.chapterId, input.blockId) });
   });
-  app.post("/api/books/:id/versions/:vid/restore", async (c) => {
+  app.post("/api/books/:id/revising/stop", async (c) => {
+    const input = await body(c, Part);
     needBook(c.req.param("id"));
-    return c.json({ book: await conflict(() => refine.restore(c.req.param("id"), c.req.param("vid"))) });
+    return c.json({ book: refine.stop(c.req.param("id"), input.chapterId, input.blockId) });
+  });
+  app.post("/api/books/:id/revising/retry", async (c) => {
+    const input = await body(c, Part);
+    needBook(c.req.param("id"));
+    return c.json({ book: await conflict(() => refine.retry(c.req.param("id"), input.chapterId, input.blockId)) });
+  });
+  app.post("/api/books/:id/versions/:vid/restore", async (c) => {
+    const raw = await c.req.text();
+    const input = z.object({ whole: z.boolean().optional() }).parse(raw ? JSON.parse(raw) : {});
+    needBook(c.req.param("id"));
+    return c.json({ book: await conflict(() => refine.restore(c.req.param("id"), c.req.param("vid"), input)) });
   });
   app.get("/api/search", (c) => c.json({ hits: search.search(c.req.query("q") ?? "") }));
   app.post("/api/books/:id/cancel", (c) => c.json({ ok: generate.cancel(c.req.param("id")) }));
@@ -340,6 +395,7 @@ export function createApp(): hono.Hono {
       text: input.text,
       blockHash: block ? blocks.blockHash(block) : undefined,
       createdAt: new Date().toISOString(),
+      tags: tagLib.cleanTags(input.tags ?? []),
       reviewDue: due?.due,
       reviewInterval: due ? 0 : undefined,
     };
@@ -356,6 +412,7 @@ export function createApp(): hono.Hono {
         const n = b.notes.find((x) => x.id === c.req.param("nid"))!;
         if (patch.text !== undefined) n.text = patch.text;
         if (patch.done !== undefined) n.done = patch.done;
+        if (patch.tags) n.tags = tagLib.cleanTags(patch.tags);
         if (patch.kind) {
           n.kind = patch.kind;
           if (patch.kind === "card" && !n.reviewDue) n.reviewDue = new Date().toISOString();
@@ -365,9 +422,9 @@ export function createApp(): hono.Hono {
           n.reviewInterval = next.interval;
           n.reviewDue = next.due;
         }
-        // Re-saving a note confirms it against the current block.
+        // Re-saving a note's text, or saying it still fits, confirms it against the current block.
         const block = findBlock(b, n.anchor);
-        if (block && patch.text !== undefined) n.blockHash = blocks.blockHash(block);
+        if (block && (patch.text !== undefined || patch.confirm)) n.blockHash = blocks.blockHash(block);
       }),
     });
   });

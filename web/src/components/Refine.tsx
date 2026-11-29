@@ -6,6 +6,7 @@
 import * as React from "react";
 import type * as schema from "../../../src/shared/schema";
 import * as api from "../lib/api";
+import * as hash from "../lib/hash";
 import * as toastLib from "../lib/toast";
 import { Icon } from "./Icon";
 
@@ -48,7 +49,7 @@ export function RefineBar(props: { book: schema.Book; block: schema.Block; targe
   const toast = toastLib.useToast();
   const [text, setText] = React.useState("");
   const [fixing, setFixing] = React.useState(false);
-  const [sending, setSending] = React.useState(false);
+  const [sending, setSending] = React.useState<schema.RefineAction | null>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
   const kept = book.kept.includes(block.id);
   const step = findStep(block, target.stepId);
@@ -62,7 +63,7 @@ export function RefineBar(props: { book: schema.Book; block: schema.Block; targe
 
   const send = async (action: schema.RefineAction, instruction = text) => {
     if (action === "custom" && !instruction.trim()) return;
-    setSending(true);
+    setSending(action);
     try {
       const res = await api.post<{ book: schema.Book }>(`/api/books/${book.id}/blocks/${block.id}/refine`, {
         chapterId: target.chapterId,
@@ -76,7 +77,7 @@ export function RefineBar(props: { book: schema.Book; block: schema.Block; targe
     } catch (e) {
       toast((e as Error).message);
     } finally {
-      setSending(false);
+      setSending(null);
     }
   };
   const keep = async () => {
@@ -103,14 +104,14 @@ export function RefineBar(props: { book: schema.Book; block: schema.Block; targe
       {focus && <div className="refine-focus">{focus}</div>}
       <div className="refine-row">
         {ACTIONS.map((a) => (
-          <button key={a.action} className="refine-chip" disabled={sending} title={a.title} onClick={() => void send(a.action)}>
-            <Icon name={a.icon} size={13} />
+          <button key={a.action} className="refine-chip" disabled={!!sending} title={a.title} onClick={() => void send(a.action)}>
+            {sending === a.action ? <span className="spinner" style={{ width: 12, height: 12 }} /> : <Icon name={a.icon} size={13} />}
             {a.label}
           </button>
         ))}
         <button
           className={`refine-chip${fixing ? " on" : ""}`}
-          disabled={sending}
+          disabled={!!sending}
           title="Have it checked and corrected"
           onClick={() => {
             setFixing((x) => !x);
@@ -153,8 +154,8 @@ export function RefineBar(props: { book: schema.Book; block: schema.Block; targe
           autoFocus
           aria-label="What to change"
         />
-        <button className="primary" disabled={sending || (!fixing && !text.trim())}>
-          {sending ? <span className="spinner" style={{ width: 14, height: 14 }} /> : <Icon name="wand" />}
+        <button className="primary" disabled={!!sending || (!fixing && !text.trim())}>
+          {sending === "custom" || sending === "fix" ? <span className="spinner" style={{ width: 14, height: 14 }} /> : <Icon name="wand" />}
           {fixing ? "Fix it" : "Change"}
         </button>
       </form>
@@ -170,6 +171,9 @@ export function BlockEditor(props: { book: schema.Book; block: schema.Block; tar
   const [md, setMd] = React.useState(block.type === "markdown" || block.type === "callout" ? block.md : block.type === "code" ? block.code : step?.narration ?? "");
   const [title, setTitle] = React.useState(block.type === "callout" ? block.title ?? "" : step?.label ?? "");
   const [saving, setSaving] = React.useState(false);
+  // The part as it was when the editor opened: saving over a change made since (by AI, or another tab) is refused.
+  const base = React.useRef<Promise<string> | null>(null);
+  base.current ??= hash.blockHash(block);
   const save = async () => {
     setSaving(true);
     try {
@@ -179,7 +183,7 @@ export function BlockEditor(props: { book: schema.Book; block: schema.Block; tar
           : block.type === "scene"
             ? { stepId: target.stepId, label: title, narration: md }
             : { md, title: block.type === "callout" ? title : undefined };
-      props.set((await api.patch<{ book: schema.Book }>(`/api/books/${props.book.id}/blocks/${block.id}`, { chapterId: target.chapterId, ...body })).book);
+      props.set((await api.patch<{ book: schema.Book }>(`/api/books/${props.book.id}/blocks/${block.id}`, { chapterId: target.chapterId, baseHash: await base.current, ...body })).book);
       props.onDone();
     } catch (e) {
       toast((e as Error).message);
@@ -262,7 +266,7 @@ export function ChapterRevise(props: { book: schema.Book; chapter: schema.Chapte
         </button>
       </form>
       <div className="small muted" style={{ padding: "6px 4px 0" }}>
-        {kept ? `${kept} part${kept === 1 ? "" : "s"} you kept stay word for word.` : "Tip: keep the parts you like first (✓ on a part), and they stay word for word."} Your notes stay attached.
+        {kept ? `${kept === 1 ? "The part you kept stays" : `The ${kept} parts you kept stay`} word for word.` : "Tip: keep the parts you like first (✓ on a part), and they stay word for word."} Your notes stay attached.
       </div>
     </div>
   );
@@ -271,11 +275,19 @@ export function ChapterRevise(props: { book: schema.Book; chapter: schema.Chapte
 /** A part being changed right now, or why the change failed. */
 export function RevisingLine({ book, entry, set }: { book: schema.Book; entry: schema.Revising; set: Set }) {
   const toast = toastLib.useToast();
+  const act = (what: "dismiss" | "stop" | "retry") =>
+    void api
+      .post<{ book: schema.Book }>(`/api/books/${book.id}/revising/${what}`, { chapterId: entry.chapterId, blockId: entry.blockId })
+      .then((r) => set(r.book))
+      .catch((e: Error) => toast(e.message));
   if (!entry.error)
     return (
       <div className="revising-line">
         <span className="spinner" style={{ width: 13, height: 13 }} />
-        {entry.label}…
+        <span style={{ flex: 1 }}>{entry.label}…</span>
+        <button className="text small" onClick={() => act("stop")} title="Stop this change; the part stays as it was">
+          Stop
+        </button>
       </div>
     );
   return (
@@ -284,15 +296,12 @@ export function RevisingLine({ book, entry, set }: { book: schema.Book; entry: s
       <span style={{ flex: 1 }}>
         {entry.label} didn't work: {entry.error}
       </span>
-      <button
-        className="text"
-        onClick={() =>
-          void api
-            .post<{ book: schema.Book }>(`/api/books/${book.id}/revising/dismiss`, { chapterId: entry.chapterId, blockId: entry.blockId })
-            .then((r) => set(r.book))
-            .catch((e: Error) => toast(e.message))
-        }
-      >
+      {entry.request && (
+        <button className="text" onClick={() => act("retry")}>
+          Try again
+        </button>
+      )}
+      <button className="text" onClick={() => act("dismiss")}>
         Dismiss
       </button>
     </div>
@@ -307,18 +316,32 @@ function ago(iso: string): string {
   return new Date(iso).toLocaleDateString();
 }
 
-async function restore(book: schema.Book, v: schema.Version, set: Set, toast: (t: string) => void): Promise<void> {
+/**
+ * Undoes (or redoes) one change. When its part was changed again since, the
+ * reason comes back with `changedSince` so History can offer the whole chapter.
+ */
+async function restore(book: schema.Book, v: schema.Version, set: Set, toast: (t: string) => void, whole = false): Promise<{ changedSince?: boolean }> {
   try {
-    set((await api.post<{ book: schema.Book }>(`/api/books/${book.id}/versions/${v.id}/restore`)).book);
-    toast("Undone. You can redo it from History.");
+    set((await api.post<{ book: schema.Book }>(`/api/books/${book.id}/versions/${v.id}/restore`, whole ? { whole } : undefined)).book);
+    toast(v.undid ? "Redone." : "Undone. You can redo it from History.");
+    return {};
   } catch (e) {
+    if (e instanceof api.ApiError && e.code === "changed-since") return { changedSince: true };
     toast((e as Error).message);
+    return {};
   }
+}
+
+/** Later changes to the same chapter, which putting back the whole chapter would also undo. */
+function laterIn(book: schema.Book, v: schema.Version): number {
+  const i = book.versions.indexOf(v);
+  return book.versions.slice(i + 1).filter((x) => x.chapterId === v.chapterId).length;
 }
 
 /** Every change made to the book, newest first; any of them can be undone. */
 export function HistoryPanel({ book, set, onShow }: { book: schema.Book; set: Set; onShow: (chapterId: string) => void }) {
   const toast = toastLib.useToast();
+  const [blocked, setBlocked] = React.useState<string | null>(null);
   const list = [...book.versions].reverse();
   if (!list.length)
     return (
@@ -332,6 +355,13 @@ export function HistoryPanel({ book, set, onShow }: { book: schema.Book; set: Se
     <>
       {list.map((v) => {
         const chapter = book.chapters.find((c) => c.id === v.chapterId);
+        const later = laterIn(book, v);
+        // Without a recorded part (a chapter rewrite), undo puts back the whole chapter.
+        const wholeOnly = !v.change && later > 0;
+        const undo = async (whole = false) => {
+          setBlocked(null);
+          if ((await restore(book, v, set, toast, whole)).changedSince) setBlocked(v.id);
+        };
         return (
           <div key={v.id} className="card version">
             <div className="v-label">{v.label}</div>
@@ -342,11 +372,30 @@ export function HistoryPanel({ book, set, onShow }: { book: schema.Book; set: Se
               </button>
               <span className="v-at">· {ago(v.at)}</span>
               <span className="spacer" />
-              <button className="secondary small" disabled={!chapter} onClick={() => void restore(book, v, set, toast)} title="Put the chapter back the way it was before this change">
+              <button
+                className="secondary small"
+                disabled={!chapter}
+                onClick={() => void undo()}
+                title={v.undid ? "Do this change again" : wholeOnly ? `Put the chapter back as it was before this; also undoes ${later} later change${later === 1 ? "" : "s"}` : "Undo just this change"}
+              >
                 <Icon name="retry" size={13} />
-                Undo
+                {v.undid ? "Redo" : "Undo"}
               </button>
             </div>
+            {wholeOnly && blocked !== v.id && (
+              <div className="v-warn small">
+                Undoing this also undoes {later} later change{later === 1 ? "" : "s"} in this chapter.
+              </div>
+            )}
+            {blocked === v.id && (
+              <div className="v-warn small">
+                This part was changed again after that.{" "}
+                <button className="text small" onClick={() => void undo(true)}>
+                  Put back the whole chapter
+                </button>
+                {later > 0 && ` (also undoes ${later} later change${later === 1 ? "" : "s"})`}
+              </div>
+            )}
           </div>
         );
       })}
@@ -363,7 +412,7 @@ export function UndoPill({ book, set, onHistory }: { book: schema.Book; set: Set
   React.useEffect(() => {
     if (!latest || latest.id === seen.current) return;
     seen.current = latest.id;
-    if (latest.label.startsWith("Before going back")) return;
+    if (latest.undid !== undefined || latest.label.startsWith("Before going back")) return;
     setShown(latest);
     const timer = setTimeout(() => setShown(null), UNDO_PILL_MS);
     return () => clearTimeout(timer);

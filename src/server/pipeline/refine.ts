@@ -34,6 +34,10 @@ const INSERTS: ReadonlySet<schema.RefineAction> = new Set(["example", "diagram"]
 
 const RefineReply = z.object({ blocks: z.array(z.unknown()), summary: z.coerce.string().default("") });
 
+/** Changes running now, by part, so the reader can stop one. */
+const controllers = new Map<string, AbortController>();
+const keyOf = (bookId: string, chapterId: string, blockId?: string) => `${bookId}:${chapterId}:${blockId ?? ""}`;
+
 export interface RefineInput {
   chapterId: string;
   blockId: string;
@@ -83,11 +87,27 @@ function settle(b: schema.Book, chapterId: string, blockId: string | undefined, 
   else b.revising.splice(i, 1);
 }
 
-function start(bookId: string, chapterId: string, blockId: string | undefined, label: string): schema.Book {
-  return store.update(bookId, (b) => {
+function start(bookId: string, chapterId: string, blockId: string | undefined, label: string, request: schema.RevisingRequest): { book: schema.Book; signal: AbortSignal } {
+  const controller = new AbortController();
+  controllers.set(keyOf(bookId, chapterId, blockId), controller);
+  const book = store.update(bookId, (b) => {
     b.revising = b.revising.filter((r) => !(r.chapterId === chapterId && r.blockId === blockId));
-    b.revising.push({ chapterId, blockId, label, at: generate.now() });
+    b.revising.push({ chapterId, blockId, label, at: generate.now(), request });
     b.progress.push({ at: generate.now(), text: label });
+  });
+  return { book, signal: controller.signal };
+}
+
+/** Records how a background change ended: stopped by the reader (the line goes), or failed (the reason stays, with Retry). */
+function fail(bookId: string, chapterId: string, blockId: string | undefined, signal: AbortSignal, e: unknown): void {
+  store.update(bookId, (b) => {
+    if (signal.aborted) {
+      settle(b, chapterId, blockId);
+      b.progress.push({ at: generate.now(), text: "Stopped" });
+    } else {
+      settle(b, chapterId, blockId, (e as Error).message);
+      b.progress.push({ at: generate.now(), text: `Failed: ${(e as Error).message}` });
+    }
   });
 }
 
@@ -109,12 +129,14 @@ export async function refineBlock(bookId: string, input: RefineInput): Promise<s
   assertFree(book, chapter.id, block!.id);
   const provider = await providers.pick(input.provider || book.provider || undefined);
   const label = `${ACTION_LABEL[input.action]}: ${history.blockLabel(block!)}`;
-  const started = start(bookId, chapter.id, block!.id, label);
+  const request: schema.RevisingRequest = { kind: "block", action: input.action, instruction: instruction || undefined, quote: input.quote, stepId: input.stepId, provider: input.provider };
+  const { book: started, signal } = start(bookId, chapter.id, block!.id, label, request);
   const ctx: blocks.BlockContext = { sourceIds: generate.citable(book), repoRoot: book.repo?.root };
   void (async () => {
     try {
       const { value, costUsd } = await generate.callJson<{ blocks: schema.Block[]; summary: string }>({
         provider,
+        signal,
         prompt: prompts.refineBlockPrompt({
           bookTitle: book.title,
           chapterTitle: chapter.title,
@@ -138,9 +160,12 @@ export async function refineBlock(bookId: string, input: RefineInput): Promise<s
           const n = blocks.normalizeBlocks(reply.data.blocks, ctx);
           const fatal = [...n.fatal];
           if (!n.blocks.length) fatal.push("return at least one block");
-          if (input.action === "diagram" && !n.blocks.some((b) => b.type === "scene")) fatal.push("this answer must include a valid scene block");
-          if (block!.type === "scene" && !INSERTS.has(input.action) && !n.blocks.some((b) => b.type === "scene")) fatal.push("the part is a diagram: return the changed scene");
-          return { value: n.blocks.length ? { blocks: n.blocks, summary: reply.data.summary.trim().slice(0, SUMMARY_CHARS) } : undefined, fatal };
+          // Without these a diagram would quietly turn into plain text: never use such a reply, even as the last resort.
+          const broken: string[] = [];
+          if (input.action === "diagram" && !n.blocks.some((b) => b.type === "scene")) broken.push("this answer must include a valid scene block");
+          if (block!.type === "scene" && !INSERTS.has(input.action) && !n.blocks.some((b) => b.type === "scene")) broken.push("the part is a diagram: return the changed scene");
+          fatal.push(...broken);
+          return { value: n.blocks.length && !broken.length ? { blocks: n.blocks, summary: reply.data.summary.trim().slice(0, SUMMARY_CHARS) } : undefined, fatal };
         },
       });
       store.update(bookId, (b) => {
@@ -149,13 +174,16 @@ export async function refineBlock(bookId: string, input: RefineInput): Promise<s
         const version = history.snapshot(b, ch.id, label)!;
         version.summary = value.summary || undefined;
         const fresh = value.blocks.map((x) => ({ ...x, id: blocks.newId(x.type) }) as schema.Block);
+        const now = ch.blocks[index]!;
         if (INSERTS.has(input.action)) {
           ch.blocks.splice(index + 1, 0, ...fresh);
+          history.recordChange(version, ch, [], fresh.map((x) => x.id), now.id);
         } else {
           // The first new block takes the old id, so questions asked about the part stay with it.
           fresh[0] = { ...fresh[0]!, id: block!.id } as schema.Block;
           ch.blocks.splice(index, 1, ...fresh);
           b.kept = b.kept.filter((id) => id !== block!.id);
+          history.recordChange(version, ch, [now], fresh.map((x) => x.id), index > 0 ? ch.blocks[index - 1]!.id : null);
           history.reanchor(b, ch, new Set([block!.id]), block!.id);
         }
         generate.keepCitedSteps(b, fresh);
@@ -163,10 +191,9 @@ export async function refineBlock(bookId: string, input: RefineInput): Promise<s
         b.progress.push({ at: generate.now(), text: value.summary ? `Done: ${value.summary}` : "Done" });
       });
     } catch (e) {
-      store.update(bookId, (b) => {
-        settle(b, chapter.id, block!.id, (e as Error).message);
-        b.progress.push({ at: generate.now(), text: `Failed: ${(e as Error).message}` });
-      });
+      fail(bookId, chapter.id, block!.id, signal, e);
+    } finally {
+      controllers.delete(keyOf(bookId, chapter.id, block!.id));
     }
   })();
   return started;
@@ -189,7 +216,7 @@ export async function reviseChapter(bookId: string, chapterId: string, instructi
   assertFree(book, chapterId);
   const provider = await providers.pick(opts.provider || book.provider || undefined);
   const label = `Revised the chapter: ${text.length > 60 ? `${text.slice(0, 57)}…` : text}`;
-  const started = start(bookId, chapterId, undefined, label);
+  const { book: started, signal } = start(bookId, chapterId, undefined, label, { kind: "chapter", instruction: text, provider: opts.provider });
   const ctx: blocks.BlockContext = { sourceIds: generate.citable(book), repoRoot: book.repo?.root };
   const original = new Map(chapter.blocks.map((b) => [b.id, b]));
   const kept = book.kept.filter((id) => original.has(id));
@@ -197,6 +224,7 @@ export async function reviseChapter(bookId: string, chapterId: string, instructi
     try {
       const { value, costUsd } = await generate.callJson<{ blocks: schema.Block[]; summary: string }>({
         provider,
+        signal,
         prompt: prompts.reviseChapterPrompt({
           bookTitle: book.title,
           chapterTitle: chapter.title,
@@ -232,7 +260,8 @@ export async function reviseChapter(bookId: string, chapterId: string, instructi
           const missing = kept.filter((id) => !out.some((b) => b.id === id));
           if (missing.length) fatal.push(`keep these blocks the reader marked as good, as {"keep":"<id>"}: ${missing.join(", ")}`);
           if (!out.length) fatal.push("return the chapter's blocks");
-          return { value: out.length ? { blocks: out, summary: reply.data.summary.trim().slice(0, SUMMARY_CHARS) } : undefined, fatal };
+          // A rewrite that drops a part the reader kept is never used, even as the last resort.
+          return { value: out.length && !missing.length ? { blocks: out, summary: reply.data.summary.trim().slice(0, SUMMARY_CHARS) } : undefined, fatal };
         },
       });
       store.update(bookId, (b) => {
@@ -249,10 +278,9 @@ export async function reviseChapter(bookId: string, chapterId: string, instructi
         b.progress.push({ at: generate.now(), text: value.summary ? `Done: ${value.summary}` : "Done" });
       });
     } catch (e) {
-      store.update(bookId, (b) => {
-        settle(b, chapterId, undefined, (e as Error).message);
-        b.progress.push({ at: generate.now(), text: `Failed: ${(e as Error).message}` });
-      });
+      fail(bookId, chapterId, undefined, signal, e);
+    } finally {
+      controllers.delete(keyOf(bookId, chapterId));
     }
   })();
   return started;
@@ -268,7 +296,12 @@ export interface EditInput {
   stepId?: string;
   label?: string;
   narration?: string;
+  /** Hash of the block when the editor opened; a different hash now means it changed meanwhile. */
+  baseHash?: string;
 }
+
+/** Thrown when a hand edit would overwrite a change made since the editor opened. */
+export class StaleEditError extends Error {}
 
 /**
  * Changes a block's text by hand: a paragraph or callout's markdown, a code
@@ -281,8 +314,12 @@ export function editBlock(bookId: string, input: EditInput): schema.Book {
     const { chapter, block } = find(b, input.chapterId, input.blockId);
     assertFree(b, chapter.id, block!.id);
     const x = block!;
+    if (input.baseHash && blocks.blockHash(x) !== input.baseHash)
+      throw new StaleEditError("This part changed since you opened it (another tab or an AI change). Copy your text, then open it again.");
     const empty = (s: string | undefined) => s !== undefined && !s.trim();
-    history.snapshot(b, chapter.id, `Edited: ${history.blockLabel(x)}`);
+    const before = structuredClone(x);
+    const index = chapter.blocks.indexOf(x);
+    const version = history.snapshot(b, chapter.id, `Edited: ${history.blockLabel(x)}`)!;
     if ((x.type === "markdown" || x.type === "callout") && input.md !== undefined) {
       if (empty(input.md)) throw new Error("A paragraph cannot be empty. Delete it instead.");
       x.md = input.md.trim();
@@ -300,6 +337,7 @@ export function editBlock(bookId: string, input: EditInput): schema.Book {
     } else {
       throw new Error("This part can only be changed with AI.");
     }
+    history.recordChange(version, chapter, [before], [x.id], index > 0 ? chapter.blocks[index - 1]!.id : null);
     history.refreshHashes(b, chapter);
   });
 }
@@ -315,8 +353,9 @@ export function deleteBlock(bookId: string, chapterId: string, blockId: string):
     assertFree(b, chapterId, blockId);
     if (chapter.kind === "lead" && block!.type === "scene") throw new Error("The opening diagram can be changed but not deleted.");
     if (chapter.blocks.length === 1) throw new Error("This is the chapter's only part.");
-    history.snapshot(b, chapterId, `Deleted: ${history.blockLabel(block!)}`);
+    const version = history.snapshot(b, chapterId, `Deleted: ${history.blockLabel(block!)}`)!;
     chapter.blocks.splice(index, 1);
+    history.recordChange(version, chapter, [block!], [], index > 0 ? chapter.blocks[index - 1]!.id : null);
     history.reanchor(b, chapter, new Set([blockId]), chapter.blocks[Math.max(0, index - 1)]!.id);
   });
 }
@@ -338,10 +377,45 @@ export function dismiss(bookId: string, chapterId: string, blockId?: string): sc
 }
 
 /**
- * Puts a chapter back the way a version saved it (undo). Restoring is saved as a version too.
+ * Undoes a change, or redoes an undone one (see history.restore). Restoring is saved as a version too.
  *
+ * @throws history.ChangedSinceError when the part changed again since and `whole` is not set.
  * @throws Error when the version is gone or the chapter is being changed.
  */
-export function restore(bookId: string, versionId: string): schema.Book {
-  return store.update(bookId, (b) => history.restore(b, versionId));
+export function restore(bookId: string, versionId: string, opts: { whole?: boolean } = {}): schema.Book {
+  return store.update(bookId, (b) => history.restore(b, versionId, opts));
+}
+
+/**
+ * Stops a change that is still running. Its "working on it" line goes and the part stays as it was.
+ *
+ * @returns The book; a part with nothing running is left as it is.
+ */
+export function stop(bookId: string, chapterId: string, blockId?: string): schema.Book {
+  const controller = controllers.get(keyOf(bookId, chapterId, blockId));
+  if (controller) {
+    controller.abort();
+    return store.get(bookId)!;
+  }
+  // Nothing runs it (HowBook restarted while it ran): clear the line.
+  return store.update(bookId, (b) => {
+    b.revising = b.revising.filter((r) => !(!r.error && r.chapterId === chapterId && r.blockId === blockId));
+  });
+}
+
+/**
+ * Tries a failed or interrupted change again, with what was asked the first time.
+ *
+ * @throws Error when there is no failed change there, it was made before retries were kept, or the part is gone.
+ */
+export async function retry(bookId: string, chapterId: string, blockId?: string): Promise<schema.Book> {
+  const book = store.get(bookId);
+  if (!book) throw new Error(`no book "${bookId}"`);
+  const entry = book.revising.find((r) => r.error && r.chapterId === chapterId && r.blockId === blockId);
+  if (!entry) throw new Error("There is nothing to try again here.");
+  const req = entry.request;
+  if (!req) throw new Error("This change was made before HowBook kept retries. Dismiss it and ask again.");
+  if (req.kind === "chapter") return reviseChapter(bookId, chapterId, req.instruction ?? "", { provider: req.provider });
+  if (!blockId) throw new Error("That part of the book no longer exists.");
+  return refineBlock(bookId, { chapterId, blockId, action: req.action ?? "custom", instruction: req.instruction, quote: req.quote, stepId: req.stepId, provider: req.provider });
 }

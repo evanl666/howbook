@@ -36,14 +36,44 @@ function checkVersion(bin: string): Promise<types.Availability> {
   });
 }
 
-interface RunResult {
+export interface RunResult {
   stdout: string;
   stderr: string;
   code: number | null;
+  /** Killed for running past the call timeout. */
+  timedOut?: boolean;
+  /** Killed because the caller stopped it. */
+  aborted?: boolean;
 }
 
-/** Spawns a CLI, feeds it stdin, streams stdout lines to `onLine`, and enforces the call timeout. */
-function run(
+/**
+ * Why a CLI ended without an answer, in one plain line: the timeout, a stop,
+ * its own error, or its last stderr line (else its exit code).
+ */
+export function failureDetail(name: string, result: RunResult, ownError?: string): string {
+  if (result.timedOut) return `${name} took longer than ${Math.round(types.callTimeoutMs() / 60_000) || 1} min and was stopped. Try again, or ask for a smaller change.`;
+  if (result.aborted) return "Stopped.";
+  const last = result.stderr.trim().split("\n").pop()?.trim();
+  return `${name} stopped without an answer: ${shorten(ownError || last || (result.code === null ? "it was ended from outside" : `exit code ${result.code}`))}`;
+}
+
+/**
+ * After a stop or timeout, how long a CLI gets to exit on SIGTERM before SIGKILL. Long enough for a
+ * clean shutdown, short enough that Stop feels immediate.
+ */
+const KILL_GRACE_MS = 3_000;
+/**
+ * Once the CLI has exited, how long to wait for its output pipes to close. Processes it started
+ * (a tool's shell, an MCP server) can inherit the pipes and keep them open long after it is gone;
+ * the call must still end.
+ */
+const PIPE_DRAIN_MS = 1_000;
+
+/**
+ * Spawns a CLI, feeds it stdin, streams stdout lines to `onLine`, and enforces the call timeout.
+ * Resolves once the CLI has exited, even when something it started still holds its output open.
+ */
+export function run(
   bin: string,
   args: string[],
   input: string,
@@ -55,9 +85,29 @@ function run(
     const child = childProcess.spawn(bin, args, { cwd, env: childEnv(), stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
-    const timer = setTimeout(() => child.kill("SIGTERM"), types.CALL_TIMEOUT_MS);
-    const abort = () => child.kill("SIGTERM");
+    let timedOut = false;
+    let aborted = false;
+    let settled = false;
+    let killTimer: NodeJS.Timeout | undefined;
+    let drainTimer: NodeJS.Timeout | undefined;
+    const kill = () => {
+      child.kill("SIGTERM");
+      killTimer ??= setTimeout(() => child.exitCode === null && child.signalCode === null && child.kill("SIGKILL"), KILL_GRACE_MS);
+    };
+    const timer = setTimeout(() => ((timedOut = true), kill()), types.callTimeoutMs());
+    const abort = () => ((aborted = true), kill());
     signal?.addEventListener("abort", abort, { once: true });
+    const finish = (code: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(killTimer);
+      clearTimeout(drainTimer);
+      signal?.removeEventListener("abort", abort);
+      child.stdout.destroy();
+      child.stderr.destroy();
+      resolve({ stdout, stderr, code, timedOut, aborted });
+    };
     readline.createInterface({ input: child.stdout }).on("line", (line) => {
       stdout += `${line}\n`;
       onLine(line);
@@ -66,14 +116,19 @@ function run(
       stderr += chunk.toString();
     });
     child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      clearTimeout(killTimer);
+      signal?.removeEventListener("abort", abort);
       reject(new types.ProviderError(`${bin} could not start: ${err.message}`));
     });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", abort);
-      resolve({ stdout, stderr, code });
+    child.on("exit", (code) => {
+      drainTimer = setTimeout(() => finish(code), PIPE_DRAIN_MS);
     });
+    child.on("close", (code) => finish(code));
+    if (signal?.aborted) abort();
+    child.stdin.on("error", () => undefined);
     child.stdin.end(input);
   });
 }
@@ -165,10 +220,7 @@ export class ClaudeCliProvider implements types.Provider {
       options.signal,
     );
     if (errorText) throw new types.ProviderError(`Claude Code: ${shorten(errorText)}`);
-    if (finalText === undefined) {
-      const detail = result.stderr.trim().split("\n").pop() ?? `exit code ${result.code}`;
-      throw new types.ProviderError(`Claude Code stopped without an answer: ${shorten(detail)}`);
-    }
+    if (finalText === undefined) throw new types.ProviderError(failureDetail("Claude Code", result));
     return { text: finalText, costUsd: cost };
   }
 }
@@ -226,10 +278,7 @@ export class CodexCliProvider implements types.Provider {
         },
         options.signal,
       );
-      if (!fs.existsSync(outFile)) {
-        const detail = result.stderr.trim().split("\n").pop() ?? `exit code ${result.code}`;
-        throw new types.ProviderError(`Codex stopped without an answer: ${shorten(detail)}`);
-      }
+      if (!fs.existsSync(outFile)) throw new types.ProviderError(failureDetail("Codex", result));
       return { text: fs.readFileSync(outFile, "utf8"), costUsd: 0 };
     } finally {
       fs.rmSync(outDir, { recursive: true, force: true });
@@ -373,10 +422,7 @@ export class CopilotCliProvider implements types.Provider {
       if (outcome.sessionId && /^[\w-]+$/.test(outcome.sessionId)) {
         fs.rmSync(path.join(this.home, "session-state", outcome.sessionId), { recursive: true, force: true });
       }
-      if (outcome.text === undefined) {
-        const detail = outcome.error ?? (result.stderr.trim().split("\n").pop() || `exit code ${result.code}`);
-        throw new types.ProviderError(`GitHub Copilot stopped without an answer: ${shorten(detail)}`);
-      }
+      if (outcome.text === undefined) throw new types.ProviderError(failureDetail("GitHub Copilot", result, outcome.error));
       return { text: outcome.text, costUsd: 0 };
     } finally {
       fs.rmSync(scratch, { recursive: true, force: true });

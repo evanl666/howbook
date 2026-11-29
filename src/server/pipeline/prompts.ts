@@ -447,6 +447,10 @@ export const REFINE_ACTIONS: Record<schema.RefineAction, string> = {
   custom: "Change this part exactly as the reader asks, and nothing else. Return the whole new version of the part.",
 };
 
+/** Rewrites stay book text: the reader's notes guide them, but the text never talks about the notes. */
+export const STANDALONE_RULE =
+  "The new text is part of the book and must read on its own for anyone. Never address the reader or mention their notes, highlights, tags or questions in it (no \"your note\", \"as you noted\", \"you asked\"). Say what you changed because of their notes only in the summary.";
+
 /** Changes one part of a book (a paragraph, a diagram, a step) and leaves the rest alone. */
 export function refineBlockPrompt(args: {
   bookTitle: string;
@@ -479,6 +483,7 @@ SOURCES you may cite as [s1]:
 ${args.sources}
 ${args.session ? `\nThis book is a walkthrough of a ${args.session} session; the SOURCES above include its transcript.\n${SESSION_RULES}\n` : ""}${args.repo ? "\nThis book is about a code repository; read the code with your tools when it helps, and cite exact files and lines.\n" : ""}
 Match the language, tone and heading levels of the chapter. Keep citations that still apply.
+${STANDALONE_RULE}
 
 ${BLOCK_RULES}
 
@@ -514,6 +519,7 @@ SOURCES you may cite as [s1]:
 ${args.sources}
 ${args.session ? `\nThis book is a walkthrough of a ${args.session} session; the SOURCES above include its transcript.\n${SESSION_RULES}\n` : ""}${args.repo ? "\nThis book is about a code repository; read the code with your tools when it helps, and cite exact files and lines.\n" : ""}
 Return the whole chapter in reading order. For every block you leave as it is, write {"keep":"<its id>"} instead of copying it: the reader's notes stay attached to it. Write only the blocks that change or are new.
+${STANDALONE_RULE}
 
 ${BLOCK_RULES}
 
