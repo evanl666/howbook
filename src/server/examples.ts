@@ -17,6 +17,8 @@ export interface ExampleInfo {
   kind: "flow" | "book";
   title: string;
   description: string;
+  /** For a walkthrough of a coding-agent session: which agent. */
+  agent?: schema.AgentKind;
 }
 
 /** `order` sorts the gallery (lowest first); examples without one come last, by name. */
@@ -51,10 +53,11 @@ export function list(dir = examplesDir()): ExampleInfo[] {
     if (!file.endsWith(".json") || !NAME.test(name)) continue;
     const ex = read(dir, name);
     if (!ex) continue;
-    const doc = (ex.kind === "flow" ? ex.flow : ex.book) as { title?: string; subtitle?: string; intro?: string } | undefined;
+    const doc = (ex.kind === "flow" ? ex.flow : ex.book) as { title?: string; subtitle?: string; intro?: string; session?: { agent?: schema.AgentKind } } | undefined;
     if (!doc?.title) continue;
     const fallback = ex.kind === "book" ? doc.subtitle : doc.intro?.split("\n")[0];
-    out.push({ name, order: ex.order ?? Number.MAX_SAFE_INTEGER, kind: ex.kind, title: doc.title, description: ex.description ?? fallback ?? "" });
+    const agent = doc.session?.agent;
+    out.push({ name, order: ex.order ?? Number.MAX_SAFE_INTEGER, kind: ex.kind, title: doc.title, description: ex.description ?? fallback ?? "", ...(agent ? { agent } : {}) });
   }
   return out.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name)).map(({ order: _order, ...info }) => info);
 }

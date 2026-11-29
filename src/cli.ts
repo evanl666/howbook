@@ -12,20 +12,26 @@ import * as store from "./server/store";
 const HELP = `HowBook: understand how anything works, with diagrams that move.
 
 Usage
-  howbook                          open the app (library)
-  howbook "how does OAuth PKCE work"   write a book about a topic
-  howbook flow "how a DNS lookup works"  one animated diagram (Flow)
-  howbook flow --mermaid diagram.mmd     animate a Mermaid diagram (no AI needed)
-  howbook flow --trace session.har       replay a real request (HAR / OpenTelemetry / Jaeger JSON)
-  howbook repo [path] ["focus"]    a book about a code repository and how it was built
-  howbook text notes.md ["focus"]  a book from your own text
-  howbook export <id> [-o file]    save a book or flow as one HTML file
+  howbook                              open the app (library)
+  howbook <anything>                   a playable diagram you can grow into a book. It reads what you give it:
+                                         a question             "how does OAuth PKCE work" (researches the web)
+                                         a GitHub repo or path  github.com/sindresorhus/p-limit, ./my-app
+                                         an article or PDF      https://…, paper.pdf
+                                         an agent session log   ~/.claude/projects/…/<id>.jsonl
+  howbook session [file|latest] ["focus"]  how a Claude Code, Codex or Copilot session built it
+                                         (latest: the newest session started in this folder)
+  howbook repo [path] ["focus"]        a code repository and how it was built
+  howbook text notes.md ["focus"]      your own text
+  howbook flow --mermaid diagram.mmd   animate a Mermaid diagram (no AI needed)
+  howbook flow --trace session.har     replay a real request (HAR / OpenTelemetry / Jaeger JSON)
+  howbook export <id> [-o file]        save a book or diagram as one HTML file
 
 Options
+  --full         write the whole book now (default: the opening diagram; grow it in the app)
   --level beginner|intermediate|expert   (default intermediate)
   --lang  auto|English|中文|...           (default auto: the language you write in)
   --length short|standard|deep           (books; default standard)
-  --provider claude-cli|codex-cli|anthropic|openai
+  --provider claude-cli|codex-cli|copilot-cli|anthropic|openai
   --no-web       do not research the web
   --port <n>     (default ${server.DEFAULT_PORT})
   --no-open      do not open the browser
@@ -50,6 +56,34 @@ async function ping(base: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+const GITHUB_REPO = /^(https?:\/\/)?(www\.)?github\.com\/[\w.-]+\/[\w.-]+\/?$/i;
+const LINK = /^https?:\/\/\S+$/i;
+
+/** What to make from one argument, the same way the app's box reads it: a repo, a link, a file, a session or a question. */
+function bodyFor(input: string): Record<string, unknown> {
+  const t = input.trim();
+  if (GITHUB_REPO.test(t)) return { mode: "repo", repoRoot: t };
+  if (LINK.test(t)) return { mode: "text", url: t };
+  const local = path.resolve(expandHome(t));
+  if (!t.includes("\n") && fs.existsSync(local)) {
+    if (fs.statSync(local).isDirectory()) return { mode: "repo", repoRoot: local };
+    if (/\.jsonl$/i.test(local)) return { mode: "session", sessionFile: local };
+    if (/\.pdf$/i.test(local)) return { mode: "text", pdf: { name: path.basename(local), data: fs.readFileSync(local).toString("base64") } };
+    return { mode: "text", material: fs.readFileSync(local, "utf8") };
+  }
+  return { mode: "topic", prompt: t };
+}
+
+/** The newest agent session started in this folder, or anywhere when there is none here. */
+async function latestSession(base: string): Promise<string> {
+  for (const query of [`?cwd=${encodeURIComponent(process.cwd())}`, ""]) {
+    const res = await fetch(`${base}/api/sessions${query}`);
+    const { sessions } = (await res.json()) as { sessions: { file: string }[] };
+    if (sessions[0]) return sessions[0].file;
+  }
+  throw new Error("No Claude Code, Codex or Copilot sessions found on this computer.");
 }
 
 /** Uses a HowBook already running on the port, or starts one in this process. */
@@ -100,6 +134,7 @@ async function main(): Promise<number> {
       port: { type: "string" },
       "no-open": { type: "boolean" },
       wait: { type: "boolean" },
+      full: { type: "boolean" },
       mermaid: { type: "string" },
       trace: { type: "string" },
       output: { type: "string", short: "o" },
@@ -117,7 +152,7 @@ async function main(): Promise<number> {
   }
   const port = Number(values.port ?? process.env.HOWBOOK_PORT ?? server.DEFAULT_PORT);
   const [command, ...rest] = positionals;
-  const common = { level: values.level, language: values.lang, provider: values.provider, web: values["no-web"] ? false : undefined };
+  const common = { level: values.level, language: values.lang, provider: values.provider, web: values["no-web"] ? false : undefined, depth: values.full ? "full" : undefined, length: values.length };
 
   if (command === "export") {
     const id = rest[0];
@@ -145,18 +180,21 @@ async function main(): Promise<number> {
     const { flow } = (await post(base, "/api/flows", body)) as { flow: { id: string } };
     item = { kind: "flows", id: flow.id };
     route = `/flow/${flow.id}`;
+  } else if (command === "session") {
+    const file = rest[0] && rest[0] !== "latest" ? path.resolve(expandHome(rest[0])) : await latestSession(base);
+    const { book } = (await post(base, "/api/books", { mode: "session", sessionFile: file, prompt: rest.slice(1).join(" "), ...common })) as { book: { id: string } };
+    item = { kind: "books", id: book.id };
   } else if (command === "repo") {
     const root = expandHome(rest[0] ?? ".");
-    const { book } = (await post(base, "/api/books", { mode: "repo", repoRoot: root, prompt: rest.slice(1).join(" "), length: values.length, ...common })) as { book: { id: string } };
+    const { book } = (await post(base, "/api/books", { mode: "repo", repoRoot: root, prompt: rest.slice(1).join(" "), ...common })) as { book: { id: string } };
     item = { kind: "books", id: book.id };
   } else if (command === "text") {
     if (!rest[0]) throw new Error("Usage: howbook text <file> [focus]");
     const material = fs.readFileSync(rest[0], "utf8");
-    const { book } = (await post(base, "/api/books", { mode: "text", material, prompt: rest.slice(1).join(" "), length: values.length, ...common })) as { book: { id: string } };
+    const { book } = (await post(base, "/api/books", { mode: "text", material, prompt: rest.slice(1).join(" "), ...common })) as { book: { id: string } };
     item = { kind: "books", id: book.id };
   } else if (command && command !== "serve") {
-    const prompt = positionals.join(" ");
-    const { book } = (await post(base, "/api/books", { mode: "topic", prompt, length: values.length, ...common })) as { book: { id: string } };
+    const { book } = (await post(base, "/api/books", { ...bodyFor(positionals.join(" ")), ...common })) as { book: { id: string } };
     item = { kind: "books", id: book.id };
   }
   if (item?.kind === "books") route = `/book/${item.id}`;
