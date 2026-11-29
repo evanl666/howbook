@@ -18,6 +18,7 @@ import * as history from "./history";
 import * as prompts from "./prompts";
 import * as repoContext from "./repoContext";
 import * as sessionBook from "./sessionBook";
+import * as scope from "./scope";
 import * as titles from "./titles";
 import * as sessions from "../sessions";
 import * as inputs from "../inputs";
@@ -252,6 +253,9 @@ export async function createBook(input: NewBook): Promise<schema.Book> {
     : material
       ? { id: "u1", title: "Your text", kind: "user", excerpt: material.slice(0, 400) }
       : undefined;
+  // A broad request becomes a whole book now; a narrow one starts as one diagram.
+  const judged = input.mode === "topic" || input.mode === "text" ? scope.judge(promptText) : scope.judge("");
+  const broad = judged.scope === "broad" && input.depth !== "quick";
   const book = store.save({
     id: blocks.newId("book"),
     schemaVersion: 1,
@@ -268,11 +272,13 @@ export async function createBook(input: NewBook): Promise<schema.Book> {
     material,
     materialKind: input.mode !== "text" ? undefined : article?.kind === "pdf" ? "pdf" : article ? "link" : "text",
     provider: provider.id,
-    depth: input.depth ?? "quick",
+    depth: input.depth ?? (broad ? "full" : "quick"),
+    broad: broad || undefined,
+    guide: (broad && judged.stepByStep) || undefined,
     session,
     repo,
     status: "researching",
-    progress: [{ at: now(), text: `Started with ${provider.label}` }],
+    progress: [{ at: now(), text: broad ? `Started a full ${judged.stepByStep ? "step-by-step guide" : "book"} with ${provider.label}` : `Started with ${provider.label}` }],
     sources: materialSource ? [materialSource] : [],
     glossary: [],
     chapters: [],
@@ -440,6 +446,59 @@ export async function grow(bookId: string, opts: { length?: prompts.Length; prov
   return next;
 }
 
+/** The plan a chapter the reader added is written from. */
+export function readerPlan(title: string, goal?: string): string {
+  return [`Title: ${title}`, goal?.trim() ? `Goal: ${goal.trim()}` : "", "The reader added this chapter to the outline: cover exactly what its title asks, building on the chapters before it."]
+    .filter(Boolean)
+    .join("\n");
+}
+
+/**
+ * Adds a chapter to a book's outline and gets it written: by the running writer when
+ * the book is being written, else by a new run.
+ *
+ * @param input title (required), an optional goal, and the chapter to put it after (default: the end).
+ * @throws Error when the book does not exist, is only a diagram so far, or the title is empty.
+ */
+export async function addChapter(bookId: string, input: { title: string; goal?: string; after?: string }): Promise<schema.Book> {
+  const title = input.title.trim();
+  if (!title) throw new Error("A chapter needs a title.");
+  const book = store.get(bookId);
+  if (!book) throw new Error(`no book "${bookId}"`);
+  if (book.depth === "quick" || !body(book).length) throw new Error("Grow this into a book first.");
+  const next = store.update(bookId, (b) => {
+    const chapter: schema.Chapter = { id: blocks.newId("ch"), tags: [], title, goal: input.goal?.trim() || undefined, plan: readerPlan(title, input.goal), status: "pending", blocks: [] };
+    const at = input.after ? b.chapters.findIndex((c) => c.id === input.after) : -1;
+    b.chapters.splice(at >= 0 ? at + 1 : b.chapters.length, 0, chapter);
+    b.progress.push({ at: now(), text: `Added chapter: ${title}` });
+    if (!running.has(bookId)) {
+      b.status = "writing";
+      b.error = undefined;
+    }
+  });
+  if (!running.has(bookId)) void run(bookId, await providers.pick(book.provider));
+  return next;
+}
+
+/**
+ * Drops a chapter that is not written yet from the outline. A chapter being written is
+ * dropped too; its text is thrown away when it arrives.
+ *
+ * @throws Error for the opening diagram, a written chapter (revise or undo those instead), or an unknown chapter.
+ */
+export function dropChapter(bookId: string, chapterId: string): schema.Book {
+  const book = store.get(bookId);
+  if (!book) throw new Error(`no book "${bookId}"`);
+  const chapter = book.chapters.find((c) => c.id === chapterId);
+  if (!chapter) throw new Error("That chapter no longer exists.");
+  if (chapter.kind === "lead") throw new Error("The opening diagram stays.");
+  if (chapter.status === "done") throw new Error("Written chapters stay. Revise it instead.");
+  return store.update(bookId, (b) => {
+    b.chapters = b.chapters.filter((c) => c.id !== chapterId);
+    b.progress.push({ at: now(), text: `Dropped chapter: ${chapter.title}` });
+  });
+}
+
 /**
  * Resumes a book: re-plans when it has no chapters, else rewrites chapters that failed or never finished.
  *
@@ -472,8 +531,10 @@ async function run(bookId: string, provider: types.Provider): Promise<void> {
       });
       return;
     }
+    // A broad book opens with its overview diagram while the research runs, so the page is never blank.
+    const opening = book.broad && !leadOf(book) && book.mode !== "repo" && book.mode !== "session" ? openWith(book, provider, controller.signal) : Promise.resolve();
     if (body(book).length === 0) book = await research(book, provider, controller.signal);
-    await writeChapters(book, provider, controller.signal);
+    await Promise.all([writeChapters(bookId, provider, controller.signal), opening]);
     const done = store.get(bookId)!;
     const failed = body(done).filter((c) => c.status !== "done").length;
     store.update(bookId, (b) => {
@@ -562,13 +623,9 @@ async function sketch(book: schema.Book, provider: types.Provider, signal: Abort
     },
   });
   return store.update(book.id, (b) => {
-    const have = new Set(b.sources.map((s) => s.id));
-    for (const s of value.reply.sources) {
-      if (have.has(s.id) || /^e\d+$/.test(s.id)) continue;
-      have.add(s.id);
-      b.sources.push({ id: s.id, title: s.title, url: s.url ?? undefined, publisher: s.publisher ?? undefined, excerpt: s.excerpt ?? undefined, kind: b.mode === "repo" ? "code" : "web" });
-    }
-    const lead = leadChapter(value.reply.intro, value.scene);
+    // A broad book's research may have added its sources meanwhile: the diagram's citations follow any renumbering.
+    const ids = mergeSources(b, value.reply.sources.filter((s) => !/^e\d+$/.test(s.id)), b.mode === "repo" ? "code" : "web");
+    const lead = leadChapter(renameCites(value.reply.intro, ids), renameCites(value.scene, ids));
     keepCitedSteps(b, lead.blocks);
     if (!b.titleByReader && !b.titleSettled) b.title = value.reply.title;
     b.chapters = [lead, ...body(b)];
@@ -630,6 +687,8 @@ async function research(book: schema.Book, provider: types.Provider, signal: Abo
       language: book.language,
       length: book.length,
       web: book.web,
+      broad: book.broad,
+      guide: book.guide,
     });
   }
   const lead = leadOf(book);
@@ -649,23 +708,70 @@ async function research(book: schema.Book, provider: types.Provider, signal: Abo
   return store.update(book.id, (b) => applyPlan(b, plan, costUsd));
 }
 
+/** A source as the model gave it, before it joins the book. */
+interface IncomingSource {
+  id: string;
+  title: string;
+  url?: string | null;
+  publisher?: string | null;
+  excerpt?: string | null;
+  kind?: string | null;
+}
+
+/** A URL in the form two mentions of the same page share. */
+function sameUrl(url: string): string {
+  return url.trim().replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/[#?].*$/, "").replace(/\/+$/, "").toLowerCase();
+}
+
+/**
+ * Adds sources to a book without breaking citations. Two calls can number their sources
+ * independently (the overview diagram and the research run side by side), so a page the book
+ * already has keeps its id, and a new page whose id is taken gets the next free one.
+ *
+ * @returns How the incoming ids map to the book's ids; apply it with `renameCites`.
+ */
+export function mergeSources(b: schema.Book, incoming: IncomingSource[], fallback: schema.Source["kind"]): Map<string, string> {
+  const map = new Map<string, string>();
+  const byUrl = new Map(b.sources.filter((s) => s.url).map((s) => [sameUrl(s.url!), s.id]));
+  const taken = new Set(b.sources.map((s) => s.id));
+  // Ids the incoming list still uses are kept free, so a renumbered page never takes one of them.
+  const reserved = new Set(incoming.map((x) => x.id));
+  const nextId = () => {
+    let n = 1;
+    while (taken.has(`s${n}`) || reserved.has(`s${n}`)) n++;
+    return `s${n}`;
+  };
+  for (const s of incoming) {
+    if (map.has(s.id)) continue;
+    const known = s.url ? byUrl.get(sameUrl(s.url)) : undefined;
+    if (known) {
+      map.set(s.id, known);
+      continue;
+    }
+    const id = taken.has(s.id) ? nextId() : s.id;
+    taken.add(id);
+    map.set(s.id, id);
+    if (s.url) byUrl.set(sameUrl(s.url), id);
+    b.sources.push({ id, title: s.title, url: s.url ?? undefined, publisher: s.publisher ?? undefined, excerpt: s.excerpt ?? undefined, kind: sourceKind(s.kind, fallback) });
+  }
+  return map;
+}
+
+/** Rewrites citations ([s3] in text, sourceId in step refs) by an id map; ids not in it stay. */
+export function renameCites<T>(value: T, map: Map<string, string>): T {
+  if (![...map].some(([from, to]) => from !== to)) return value;
+  const json = JSON.stringify(value)
+    .replace(/\[(s\d+)\]/g, (m, id: string) => (map.has(id) ? `[${map.get(id)}]` : m))
+    .replace(/"sourceId":"(s\d+)"/g, (m, id: string) => (map.has(id) ? `"sourceId":"${map.get(id)}"` : m));
+  return JSON.parse(json) as T;
+}
+
 /** Copies a research plan onto a book: title, unique sources, glossary and pending chapters. */
 export function applyPlan(b: schema.Book, plan: Plan, costUsd: number): schema.Book {
   const fallbackKind: schema.Source["kind"] = b.mode === "repo" ? "code" : b.mode === "session" ? "session" : "web";
-  const seen = new Set(b.sources.map((s) => s.id));
-  for (const s of plan.sources) {
-    // Session steps become sources from the log itself when cited, not from the model's summary.
-    if (seen.has(s.id) || (b.session && /^e\d+$/.test(s.id))) continue;
-    seen.add(s.id);
-    b.sources.push({
-      id: s.id,
-      title: s.title,
-      url: s.url ?? undefined,
-      publisher: s.publisher ?? undefined,
-      excerpt: s.excerpt ?? undefined,
-      kind: sourceKind(s.kind, fallbackKind),
-    });
-  }
+  // Session steps become sources from the log itself when cited, not from the model's summary.
+  const ids = mergeSources(b, plan.sources.filter((s) => !(b.session && /^e\d+$/.test(s.id))), fallbackKind);
+  plan = { ...plan, chapters: plan.chapters.map((c) => ({ ...c, sourceIds: [...new Set(c.sourceIds.map((id) => ids.get(id) ?? id))] })) };
   // A title the reader gave the book stays when it grows.
   if (!b.titleByReader) {
     if (!b.titleSettled) b.title = plan.title;
@@ -698,27 +804,44 @@ export function applyPlan(b: schema.Book, plan: Plan, costUsd: number): schema.B
   return b;
 }
 
-async function writeChapters(book: schema.Book, provider: types.Provider, signal: AbortSignal): Promise<void> {
-  const todo = body(book).filter((c) => c.status !== "done");
-  const outline = body(book).map((c, i) => `${i + 1}. ${c.title}: ${c.goal ?? ""}`).join("\n");
-  let next = 0;
-  const worker = async (): Promise<void> => {
-    while (next < todo.length && !signal.aborted) {
-      const chapter = todo[next++]!;
-      await writeChapter(book, chapter, outline, provider, signal);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(CHAPTER_CONCURRENCY, todo.length) }, worker));
+/**
+ * Draws a broad book's overview diagram next to the research. It is a bonus: when it
+ * fails, the book goes on without it and the reason goes to the progress feed.
+ */
+async function openWith(book: schema.Book, provider: types.Provider, signal: AbortSignal): Promise<void> {
+  try {
+    await sketch(book, provider, signal);
+  } catch (e) {
+    if (!signal.aborted) log(book.id, `Skipped the overview diagram: ${(e as Error).message}`);
+  }
 }
 
-async function writeChapter(
-  book: schema.Book,
-  chapter: schema.Chapter,
-  outline: string,
-  provider: types.Provider,
-  signal: AbortSignal,
-): Promise<void> {
+/** The outline as the chapter writer sees it: every planned chapter in order, with its goal. */
+export function outlineText(book: schema.Book): string {
+  return body(book).map((c, i) => `${i + 1}. ${c.title}${c.goal ? `: ${c.goal}` : ""}`).join("\n");
+}
+
+/**
+ * Writes the book's unwritten chapters in outline order, a few at a time. The queue is read
+ * from the store each time, so chapters the reader adds, drops or renames meanwhile are honoured.
+ */
+async function writeChapters(bookId: string, provider: types.Provider, signal: AbortSignal): Promise<void> {
+  const claimed = new Set<string>();
+  const next = (): schema.Chapter | undefined => {
+    const b = store.get(bookId);
+    const c = b && body(b).find((x) => x.status !== "done" && !claimed.has(x.id));
+    if (c) claimed.add(c.id);
+    return c;
+  };
+  const worker = async (): Promise<void> => {
+    for (let c = next(); c && !signal.aborted; c = next()) await writeChapter(store.get(bookId)!, c, provider, signal);
+  };
+  await Promise.all(Array.from({ length: CHAPTER_CONCURRENCY }, worker));
+}
+
+async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider: types.Provider, signal: AbortSignal): Promise<void> {
   const index = body(book).findIndex((c) => c.id === chapter.id);
+  const outline = outlineText(book);
   const setChapter = (change: (c: schema.Chapter) => void) =>
     store.update(book.id, (b) => {
       const c = b.chapters.find((x) => x.id === chapter.id);
@@ -749,6 +872,8 @@ async function writeChapter(
         language: book.language,
         repo: Boolean(book.repo),
         session: book.session ? agentLabel(book) : undefined,
+        broad: book.broad,
+        guide: book.guide,
       }),
       tools: { repoRoot: book.repo?.root },
       signal,
