@@ -278,6 +278,10 @@ export const FlowOrigin = z.enum(["ai", "mermaid", "har", "otel", "json"]);
 export type FlowOrigin = z.infer<typeof FlowOrigin>;
 
 /** topic: a question; text: pasted material; repo: a code folder; session: a coding-agent session; diagram: imported Mermaid or a trace. */
+/** One line of "what it is doing now". A "Reading <url>" line gets the page's title once it is fetched. */
+export const ProgressLine = z.object({ at: z.string(), text: z.string(), title: z.string().optional() });
+export type ProgressLine = z.infer<typeof ProgressLine>;
+
 export const BookMode = z.enum(["topic", "repo", "text", "session", "diagram"]);
 export type BookMode = z.infer<typeof BookMode>;
 
@@ -339,7 +343,7 @@ export const Book = z.object({
   session: SessionRef.optional(),
   repo: z.object({ root: z.string(), name: z.string(), head: z.string().optional() }).optional(),
   status: BookStatus,
-  progress: z.array(z.object({ at: z.string(), text: z.string() })).default([]),
+  progress: z.array(ProgressLine).default([]),
   error: z.string().optional(),
   sources: z.array(Source).default([]),
   glossary: z.array(Term).default([]),
@@ -350,6 +354,8 @@ export const Book = z.object({
   tags: Tags,
   /** The reader renamed the book: growing it keeps their title. */
   titleByReader: z.boolean().optional(),
+  /** A quick model call already named the book: later stages keep the title so it does not jump around. */
+  titleSettled: z.boolean().optional(),
   /** What a "text" book was made from, for its label: pasted text, a link or a PDF. */
   materialKind: z.enum(["text", "link", "pdf"]).optional(),
   /** Blocks the reader marked as good: chapter rewrites keep them word for word. */
@@ -398,7 +404,7 @@ export const Flow = z.object({
   intro: z.string().default(""),
   status: z.enum(["working", "ready", "error"]),
   error: z.string().optional(),
-  progress: z.array(z.object({ at: z.string(), text: z.string() })).default([]),
+  progress: z.array(ProgressLine).default([]),
   scene: Scene.optional(),
   sources: z.array(Source).default([]),
   level: Level.default("intermediate"),

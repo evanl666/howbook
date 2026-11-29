@@ -65,6 +65,7 @@ function reply(prompt: string): unknown {
       followUps: ["What is a salt?", "Why argon2 and not SHA-256?"],
     };
   }
+  if (prompt.includes("Name the learning book")) return { title: "How login works" };
   if (prompt.includes("saved a passage as a flashcard")) {
     return { front: "Why is argon2 slow on purpose?", back: "So each guess costs an attacker real time." };
   }

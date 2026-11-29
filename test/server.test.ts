@@ -400,5 +400,36 @@ describe("keeping a knowledge base (bug bash regressions)", () => {
     expect(full.chapters.length).toBeGreaterThan(1);
     expect(full.title).toBe("My cookie notes");
   });
+
+  it("names a topic book with a short title right away and keeps it; the full question stays as the prompt", async () => {
+    const question = "how to design an enterprise level agent system, please do some research and walk me through it";
+    const original = mockProvider.complete.bind(mockProvider);
+    const slowly = (o: Opts) => new Promise<Result>((r) => setTimeout(() => r(original(o)), 80));
+    const spy = vi.spyOn(mockProvider, "complete").mockImplementation((o: Opts) =>
+      o.prompt.includes("Name the learning book") ? json({ title: "Designing agent systems" })() : slowly(o),
+    );
+    try {
+      const created = (await call("POST", "/api/books", { mode: "topic", prompt: question, level: "beginner", depth: "full" })).data.book;
+      expect(created.title).toBe("How to design an enterprise level agent system");
+      const named = await until(async () => {
+        const b = (await call("GET", `/api/books/${created.id}`)).data.book;
+        return b.title === "Designing agent systems" ? b : undefined;
+      });
+      expect(named.prompt).toBe(question);
+      const done = await ready(created.id);
+      expect(done.title).toBe("Designing agent systems");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("falls back to the research's title when the quick title fails", async () => {
+    const id = await withReply("Name the learning book", async () => ({ text: "not json at all", costUsd: 0 }), async () => {
+      const id = await newBook("what happens in a login, please explain it step by step");
+      await ready(id);
+      return id;
+    });
+    expect((await call("GET", `/api/books/${id}`)).data.book.title).toBe("How login works");
+  });
 });
 

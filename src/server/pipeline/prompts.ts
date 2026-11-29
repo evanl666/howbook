@@ -116,7 +116,7 @@ ${args.web ? `1. Research the topic on the web. Prefer primary and authoritative
 
 Return JSON:
 {
-  "title": "a clear book title",
+  "title": "a short book title, 2 to 6 words, not the question itself",
   "subtitle": "one line promise of what the reader will understand",
   "sources": [{"id":"s1","title":"...","url":"https://...","publisher":"site or author","excerpt":"the key facts this source gives, concise (max ~80 words), close to the original wording"}],
   "glossary": [{"term":"...","definition":"one plain sentence"}],
@@ -288,11 +288,26 @@ ${SCENE_RULES}
 
 Return JSON:
 {
-  "title": "short title",
+  "title": "a short title, 2 to 6 words, not the question itself",
   "intro": "2 to 4 sentences of markdown: what the reader is about to watch and the one thing to notice. Cite sources as [s1].",
   "sources": [{"id":"s1","title":"...","url":"https://...","publisher":"...","excerpt":"key facts, max ~60 words"}],
   "scene": { ... }
 }`;
+}
+
+/**
+ * Asks for a book title alone, fast and without tools, so the page can show it while research runs.
+ *
+ * @param args.request What the reader asked or pasted (trimmed to its start).
+ * @param args.language The book's language, or "auto" to follow the request.
+ */
+export function quickTitlePrompt(args: { request: string; language: string }): string {
+  const lang = args.language === "auto" ? "in the language of the request" : `in ${args.language}`;
+  return `Name the learning book a reader is about to get. Their request:
+"""
+${args.request}
+"""
+Reply with JSON only: {"title": "..."}. The title is 2 to 6 words ${lang}, names the subject the way a good book or article title would (e.g. "Designing an enterprise agent system", "How TLS 1.3 shakes hands"), keeps technical terms as they are, and never repeats the request or says "please". No research; answer at once.`;
 }
 
 /** Adds teaching narration to a scene made from Mermaid or a real trace. */
@@ -340,7 +355,7 @@ ${SCENE_RULES}
 
 Return JSON:
 {
-  "title": "short title",
+  "title": "a short title, 2 to 6 words, not the question itself",
   "intro": "2 to 4 sentences of markdown: what this repository is, and what the reader is about to watch",
   "sources": [],
   "scene": { ... }
@@ -381,7 +396,7 @@ Design ONE scene (layout "sequence") that replays the session's key moves in ord
 
 Return JSON:
 {
-  "title": "what was built, as a short title (e.g. 'How Claude Code built a rate-limited API')",
+  "title": "what was built, as a short title of 3 to 7 words (e.g. 'How Claude Code built a rate-limited API')",
   "intro": "3 to 5 sentences of markdown: what the person asked for, the agent's approach in one line, the most interesting turn, and what to watch for. Cite steps as [e3].",
   "sources": [],
   "scene": { ... }
@@ -417,7 +432,7 @@ Your job now is PLANNING, not writing. Plan a book of ${CHAPTERS_BY_LENGTH[args.
 
 Return JSON:
 {
-  "title": "a clear book title",
+  "title": "a short book title, 2 to 6 words, not the question itself",
   "subtitle": "one line promise",
   "sources": [],
   "glossary": [{"term":"...","definition":"one plain sentence"}],

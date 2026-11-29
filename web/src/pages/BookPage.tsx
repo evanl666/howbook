@@ -36,6 +36,8 @@ const SEL_BAR_EDGE_PX = 8;
 const NOTE_SAVE_MS = 700;
 /** Reading pace used for the "min read" estimate. */
 const WORDS_PER_MINUTE = 220;
+/** Below this width the questions panel is a bottom sheet (matches the 860px breakpoint in styles.css). */
+const NARROW_SCREEN = "(max-width: 860px)";
 
 const QUICK: { action: schema.AskAction; label: string }[] = [
   { action: "simpler", label: "Simpler" },
@@ -134,7 +136,8 @@ export function BookPage({ id }: { id: string }) {
   const toast = toastLib.useToast();
   const { doc: book, error, set } = api.useLive<schema.Book>("book", id);
   const [tab, setTab] = React.useState<Tab>("ask");
-  const [marginOpen, setMarginOpen] = React.useState(true);
+  // On a phone the panel covers half the screen: open it only when asked.
+  const [marginOpen, setMarginOpen] = React.useState(() => !window.matchMedia(NARROW_SCREEN).matches);
   const [pending, setPending] = React.useState<Pending | null>(null);
   const [drawer, setDrawer] = React.useState<CodeRef | null>(null);
   const [sel, setSel] = React.useState<{ x: number; y: number; below: boolean; anchor: schema.Anchor } | null>(null);
@@ -469,25 +472,21 @@ export function BookPage({ id }: { id: string }) {
               <header className="book-cover">
                 <div className="kicker">
                   <span className="chip">{origin}</span>
-                  <span>{LEVEL_LABEL[book.level]}</span>
-                  {body.length > 0 && <span>· {plural(body.length, "chapter")}</span>}
-                  {scenes > 0 && <span>· {plural(scenes, "diagram")}</span>}
-                  {doneCount > 0 && <span>· {minutes} min read</span>}
+                  <span className="meta">
+                    {[LEVEL_LABEL[book.level], body.length > 0 && plural(body.length, "chapter"), scenes > 0 && plural(scenes, "diagram"), doneCount > 0 && `${minutes} min read`]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
                 </div>
                 <BookTitle book={book} set={set} />
                 {book.subtitle && <p className="subtitle">{book.subtitle}</p>}
+                <AskedLine book={book} />
                 <TagEditor tags={book.tags} label="Tag this book" onChange={(tags) => api.patch<{ book: schema.Book }>(`/api/books/${book.id}`, { tags }).then((r) => set(r.book))} />
                 {writing && body.length > 0 && <WritingLine book={book} />}
               </header>
 
               {book.status === "error" && (
-                <div className="error-line" style={{ marginTop: 16 }}>
-                  <Icon name="x" />
-                  <span style={{ flex: 1 }}>{book.error ?? "Something went wrong."}</span>
-                  <button className="secondary" onClick={() => void api.post(`/api/books/${id}/retry`).catch((e: Error) => toast(e.message))}>
-                    Retry
-                  </button>
-                </div>
+                <FailedLine message={book.error ?? "Something went wrong."} onRetry={() => void api.post(`/api/books/${id}/retry`).catch((e: Error) => toast(e.message))} />
               )}
               {lead && (
                 <LeadSection
@@ -550,13 +549,7 @@ export function BookPage({ id }: { id: string }) {
                     </div>
                   )}
                   {c.status === "error" && (
-                    <div className="error-line">
-                      <Icon name="x" />
-                      <span style={{ flex: 1 }}>{c.error ?? "This chapter could not be written."}</span>
-                      <button className="secondary" onClick={() => void api.post(`/api/books/${id}/retry`).catch((e: Error) => toast(e.message))}>
-                        Retry
-                      </button>
-                    </div>
+                    <FailedLine message={c.error ?? "This chapter could not be written."} onRetry={() => void api.post(`/api/books/${id}/retry`).catch((e: Error) => toast(e.message))} />
                   )}
                   {c.blocks.map((b) => renderBlock(c, b))}
                 </section>
@@ -795,6 +788,46 @@ function phaseStart(book: schema.Book): string {
 /** "1 chapter", "3 chapters". */
 function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
+
+
+/**
+ * A failed book or chapter: what stopped in one line, the provider's own reason
+ * (e.g. "try again at 11:14 AM") quietly under it, and Retry.
+ *
+ * @param message A failure line such as "Codex stopped without an answer: You've hit your usage limit…".
+ */
+function FailedLine({ message, onRetry }: { message: string; onRetry: () => void }) {
+  const cut = message.indexOf(": ");
+  const head = cut > 0 ? message.slice(0, cut) : message;
+  const why = cut > 0 ? message.slice(cut + 2) : "";
+  return (
+    <div className="failed-line">
+      <Icon name="x" />
+      <div className="failed-text">
+        <div className="failed-head">{head}</div>
+        {why && <div className="failed-why">{why}</div>}
+      </div>
+      <button className="secondary" onClick={onRetry}>
+        <Icon name="retry" />
+        Retry
+      </button>
+    </div>
+  );
+}
+/** The reader's full question, once, small and muted, when the title says it differently. */
+function AskedLine({ book }: { book: schema.Book }) {
+  const [open, setOpen] = React.useState(false);
+  const asked = book.prompt.replace(/\s+/g, " ").trim();
+  if (!asked || asked.toLowerCase() === book.title.trim().toLowerCase()) return null;
+  return (
+    <p className={`asked${open ? " open" : ""}`}>
+      <span className="label">You asked</span>
+      <span className="q" title={open ? undefined : "Show all"} onClick={() => setOpen(true)}>
+        {asked}
+      </span>
+    </p>
+  );
 }
 
 /** The book's title; click to rename it. A renamed book keeps its name when it grows. */
