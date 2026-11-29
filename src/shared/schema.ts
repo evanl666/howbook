@@ -152,6 +152,8 @@ export type Term = z.infer<typeof Term>;
 
 export const ChapterStatus = z.enum(["pending", "writing", "done", "error"]);
 
+export const Tags = z.array(z.string()).default([]);
+
 export const Chapter = z.object({
   id: z.string(),
   title: z.string(),
@@ -164,6 +166,8 @@ export const Chapter = z.object({
   blocks: z.array(Block),
   /** "lead": the opening diagram and its short explanation, shown big above the chapters. */
   kind: z.enum(["lead"]).optional(),
+  /** The reader's tags; rewrites and undo leave them as they are. */
+  tags: Tags,
 });
 export type Chapter = z.infer<typeof Chapter>;
 
@@ -193,6 +197,7 @@ export const Note = z.object({
   /** A recall question and its short answer the model wrote for a card. */
   front: z.string().optional(),
   back: z.string().optional(),
+  tags: Tags,
 });
 export type Note = z.infer<typeof Note>;
 
@@ -229,11 +234,44 @@ export const Version = z.object({
   blocks: z.array(Block),
   /** What the model said it changed, shown with Undo. */
   summary: z.string().optional(),
+  /**
+   * For a change to one part: the blocks it replaced, the ids of the blocks it
+   * left, a hash of those, and the block before them. Undo then puts back only
+   * this part, leaving later changes elsewhere in the chapter alone.
+   */
+  change: z
+    .object({
+      removed: z.array(Block),
+      added: z.array(z.string()),
+      addedHash: z.string(),
+      afterId: z.string().nullable(),
+    })
+    .optional(),
+  /** This entry undid an earlier change; going back to it is a redo. */
+  undid: z.boolean().optional(),
 });
 export type Version = z.infer<typeof Version>;
 
+/** What was asked of a change, kept so a failed or interrupted change can be tried again. */
+export const RevisingRequest = z.object({
+  kind: z.enum(["block", "chapter"]),
+  action: RefineAction.optional(),
+  instruction: z.string().optional(),
+  quote: z.string().optional(),
+  stepId: z.string().optional(),
+  provider: z.string().optional(),
+});
+export type RevisingRequest = z.infer<typeof RevisingRequest>;
+
 /** A part of the book a model is changing right now. */
-export const Revising = z.object({ chapterId: z.string(), blockId: z.string().optional(), label: z.string(), at: z.string(), error: z.string().optional() });
+export const Revising = z.object({
+  chapterId: z.string(),
+  blockId: z.string().optional(),
+  label: z.string(),
+  at: z.string(),
+  error: z.string().optional(),
+  request: RevisingRequest.optional(),
+});
 export type Revising = z.infer<typeof Revising>;
 
 export const FlowOrigin = z.enum(["ai", "mermaid", "har", "otel", "json"]);
@@ -308,6 +346,12 @@ export const Book = z.object({
   chapters: z.array(Chapter).default([]),
   notes: z.array(Note).default([]),
   threads: z.array(Thread).default([]),
+  /** The reader's tags for the whole book. */
+  tags: Tags,
+  /** The reader renamed the book: growing it keeps their title. */
+  titleByReader: z.boolean().optional(),
+  /** What a "text" book was made from, for its label: pasted text, a link or a PDF. */
+  materialKind: z.enum(["text", "link", "pdf"]).optional(),
   /** Blocks the reader marked as good: chapter rewrites keep them word for word. */
   kept: z.array(z.string()).default([]),
   /** Earlier versions of changed chapters, newest last. */
@@ -323,7 +367,17 @@ export type Book = z.infer<typeof Book>;
 export type BookSummary = Pick<
   Book,
   "id" | "title" | "subtitle" | "mode" | "status" | "createdAt" | "updatedAt" | "level" | "depth"
-> & { agent?: AgentKind; chapterCount: number; sceneCount: number; noteCount: number; laterCount: number };
+> & {
+  agent?: AgentKind;
+  chapterCount: number;
+  sceneCount: number;
+  noteCount: number;
+  laterCount: number;
+  /** The book's own tags. */
+  tags: string[];
+  /** Tags on its chapters and notes, for filtering the library. */
+  innerTags: string[];
+};
 
 /** Server-sent progress while a book or an answer is generated. */
 export type ProgressEvent =

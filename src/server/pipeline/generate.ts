@@ -234,6 +234,7 @@ export async function createBook(input: NewBook): Promise<schema.Book> {
   const book = store.save({
     id: blocks.newId("book"),
     schemaVersion: 1,
+    tags: [],
     title: session ? session.title : input.mode === "repo" ? repo!.name : promptText.slice(0, 80) || article?.title.slice(0, 80) || "Untitled",
     subtitle: "",
     mode: input.mode,
@@ -244,6 +245,7 @@ export async function createBook(input: NewBook): Promise<schema.Book> {
     length: input.length ?? "standard",
     web: input.mode === "repo" || input.mode === "session" ? false : (input.web ?? true) && provider.webSearch,
     material,
+    materialKind: input.mode !== "text" ? undefined : article?.kind === "pdf" ? "pdf" : article ? "link" : "text",
     provider: provider.id,
     depth: input.depth ?? "quick",
     session,
@@ -289,7 +291,7 @@ export function leadChapter(intro: string, scene: schema.Scene): schema.Chapter 
   const out: schema.Block[] = [];
   if (intro.trim()) out.push({ id: blocks.newId("md"), type: "markdown", md: intro.trim() });
   out.push({ id: blocks.newId("scene"), type: "scene", scene });
-  return { id: blocks.newId("ch"), kind: "lead", title: scene.title, status: "done", blocks: out };
+  return { id: blocks.newId("ch"), kind: "lead", title: scene.title, status: "done", blocks: out, tags: [] };
 }
 
 const ORIGIN_CONTEXT: Record<schema.FlowOrigin, string> = {
@@ -328,6 +330,7 @@ export function importDiagram(input: NewBook): schema.Book {
   return store.save({
     id: blocks.newId("book"),
     schemaVersion: 1,
+    tags: [],
     title: scene.title,
     subtitle: "",
     mode: "diagram",
@@ -513,7 +516,7 @@ async function sketch(book: schema.Book, provider: types.Provider, signal: Abort
     }
     const lead = leadChapter(value.reply.intro, value.scene);
     keepCitedSteps(b, lead.blocks);
-    b.title = value.reply.title;
+    if (!b.titleByReader) b.title = value.reply.title;
     b.chapters = [lead, ...body(b)];
     b.costUsd += costUsd;
   });
@@ -609,12 +612,16 @@ export function applyPlan(b: schema.Book, plan: Plan, costUsd: number): schema.B
       kind: sourceKind(s.kind, fallbackKind),
     });
   }
-  b.title = plan.title;
-  b.subtitle = plan.subtitle;
+  // A title the reader gave the book stays when it grows.
+  if (!b.titleByReader) {
+    b.title = plan.title;
+    b.subtitle = plan.subtitle;
+  }
   b.glossary = plan.glossary;
   // The lead diagram stays first; planned chapters follow it.
   b.chapters = [...b.chapters.filter((c) => c.kind === "lead"), ...plan.chapters.map((c) => ({
     id: blocks.newId("ch"),
+    tags: [],
     title: c.title,
     goal: c.goal,
     plan: [
@@ -931,13 +938,15 @@ export function mergeThread(bookId: string, threadId: string): schema.Book {
     if (t.mergedAt) throw new Error("This answer is already in the book.");
     const chapter = b.chapters.find((c) => c.id === t.anchor.chapterId);
     if (!chapter) throw new Error("That chapter no longer exists.");
-    history.snapshot(b, chapter.id, `Added your question: ${t.question.length > 60 ? `${t.question.slice(0, 57)}…` : t.question}`);
+    const version = history.snapshot(b, chapter.id, `Added your question: ${t.question.length > 60 ? `${t.question.slice(0, 57)}…` : t.question}`)!;
     const at = chapter.blocks.findIndex((x) => x.id === t.anchor.blockId);
     const inserted: schema.Block[] = [
       { id: blocks.newId("callout"), type: "callout", tone: "tip", title: t.question, md: "_Added from your question._" },
       ...t.answer.map((x) => ({ ...x, id: blocks.newId(x.type) })),
     ];
-    chapter.blocks.splice(at >= 0 ? at + 1 : chapter.blocks.length, 0, ...inserted);
+    const where = at >= 0 ? at + 1 : chapter.blocks.length;
+    chapter.blocks.splice(where, 0, ...inserted);
+    history.recordChange(version, chapter, [], inserted.map((x) => x.id), where > 0 ? chapter.blocks[where - 1]!.id : null);
     t.mergedAt = now();
   });
 }
@@ -1052,7 +1061,7 @@ export function narrateLead(bookId: string, opts: { provider?: string } = {}): P
         branches: current.scene.branches?.map((br) => ({ ...br, steps: br.steps.map(apply) })),
       };
       if (value.title) {
-        b.title = value.title;
+        if (!b.titleByReader) b.title = value.title;
         lead.title = value.title;
       }
       setIntro(lead, value.intro);

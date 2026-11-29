@@ -19,20 +19,29 @@ interface BookRow {
   status: string;
   chapterCount: number;
   updatedAt: string;
+  /** The book's own tags, and the tags on its chapters and notes. */
+  tags: string[];
+  innerTags: string[];
 }
+
+/** Tags listed under the search box, the most used first; more than this stops being a quick filter. */
+const SIDEBAR_TAGS = 16;
 
 interface Hit {
   bookId: string;
   bookTitle: string;
   chapterId?: string;
   blockId?: string;
-  kind: "book" | "text" | "note" | "question";
+  kind: "book" | "chapter" | "text" | "note" | "question";
   snippet: string;
+  /** Where the matched word is in `snippet`; length 0 for a match by tag only. */
+  at: number;
+  length: number;
 }
 
 /** Wait after the last keystroke before searching, so typing stays smooth. */
 const SEARCH_DEBOUNCE_MS = 180;
-const HIT_ICON: Record<Hit["kind"], string> = { book: "book", text: "file", note: "sticky", question: "message" };
+const HIT_ICON: Record<Hit["kind"], string> = { book: "book", chapter: "list", text: "file", note: "sticky", question: "message" };
 
 /** Library search: titles, the text of every book, your notes and your questions. */
 function useSearch(q: string): Hit[] | null {
@@ -54,14 +63,13 @@ function useSearch(q: string): Hit[] | null {
   return hits;
 }
 
-function Snippet({ text, q }: { text: string; q: string }) {
-  const i = text.toLowerCase().indexOf(q.trim().toLowerCase());
-  if (i < 0 || !q.trim()) return <>{text}</>;
+function Snippet({ text, at, length }: { text: string; at: number; length: number }) {
+  if (!length || at < 0) return <>{text}</>;
   return (
     <>
-      {text.slice(0, i)}
-      <mark>{text.slice(i, i + q.trim().length)}</mark>
-      {text.slice(i + q.trim().length)}
+      {text.slice(0, at)}
+      <mark>{text.slice(at, at + length)}</mark>
+      {text.slice(at + length)}
     </>
   );
 }
@@ -79,10 +87,15 @@ function Sidebar({ path }: { path: string }) {
   const review = api.useFetch<{ cards: api.ReviewCard[] }>("/api/review", [version, path]);
   const due = review.data?.cards.length ?? 0;
   const [q, setQ] = React.useState("");
+  const [tag, setTag] = React.useState<string | null>(null);
   const hits = useSearch(q);
+  const tagUse = new Map<string, number>();
+  for (const b of books.data?.books ?? []) for (const t of new Set([...b.tags, ...b.innerTags])) tagUse.set(t, (tagUse.get(t) ?? 0) + 1);
+  const tagList = [...tagUse.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, SIDEBAR_TAGS).map(([t]) => t);
+  const tagOn = tag && tagUse.has(tag) ? tag : null;
   const items = [
-    ...(books.data?.books ?? []).map((b) => ({ id: b.id, title: b.title, status: b.status, at: b.updatedAt, href: `/book/${b.id}`, icon: "book" })),
-    ...(flows.data?.flows ?? []).map((f) => ({ id: f.id, title: f.title, status: f.status, at: f.updatedAt, href: `/flow/${f.id}`, icon: "workflow" })),
+    ...(books.data?.books ?? []).filter((b) => !tagOn || b.tags.includes(tagOn) || b.innerTags.includes(tagOn)).map((b) => ({ id: b.id, title: b.title, status: b.status, at: b.updatedAt, href: `/book/${b.id}`, icon: "book" })),
+    ...(tagOn ? [] : flows.data?.flows ?? []).map((f) => ({ id: f.id, title: f.title, status: f.status, at: f.updatedAt, href: `/flow/${f.id}`, icon: "workflow" })),
   ].sort((a, b) => b.at.localeCompare(a.at));
   const loaded = books.data && flows.data;
   // Lists refresh while something is still being made, so its dot turns green on its own.
@@ -120,6 +133,15 @@ function Sidebar({ path }: { path: string }) {
           </button>
         )}
       </div>
+      {!hits && tagList.length > 0 && (
+        <div className="tag-filter side-tags" role="group" aria-label="Filter the library by tag">
+          {tagList.map((t) => (
+            <button key={t} className={`tag${tagOn === t ? " on" : ""}`} aria-pressed={tagOn === t} onClick={() => setTag(tagOn === t ? null : t)}>
+              #{t}
+            </button>
+          ))}
+        </div>
+      )}
       {hits ? (
         <div className="list hits">
           {hits.length === 0 && <div className="empty-side">Nothing matches “{q}”.</div>}
@@ -133,9 +155,9 @@ function Sidebar({ path }: { path: string }) {
               <Icon name={HIT_ICON[h.kind]} size={13} />
               <span className="hit-body">
                 <span className="hit-book">{h.bookTitle}</span>
-                {h.kind !== "book" && (
+                {h.kind !== "book" && h.snippet && (
                   <span className="hit-snip">
-                    <Snippet text={h.snippet} q={q} />
+                    <Snippet text={h.snippet} at={h.at} length={h.length} />
                   </span>
                 )}
               </span>
@@ -144,9 +166,10 @@ function Sidebar({ path }: { path: string }) {
         </div>
       ) : (
         <>
-          <div className="group">Library</div>
+          <div className="group">{tagOn ? `Tagged #${tagOn}` : "Library"}</div>
           <div className="list">
-            {loaded && items.length === 0 && <div className="empty-side">What you learn shows up here, with your notes.</div>}
+            {loaded && items.length === 0 && tagOn && <div className="empty-side">Nothing tagged #{tagOn}.</div>}
+            {loaded && items.length === 0 && !tagOn && <div className="empty-side">What you learn shows up here, with your notes.</div>}
             {items.map((x) => (
               <a key={x.id} className={`item${path === x.href ? " selected" : ""}`} {...router.linkProps(x.href)} style={{ textDecoration: "none" }}>
                 <span className={`dot ${statusDot(x.status)}`} />

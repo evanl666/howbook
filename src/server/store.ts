@@ -152,6 +152,8 @@ export function summarize(book: schema.Book): schema.BookSummary {
     sceneCount,
     noteCount: book.notes.filter((n) => n.kind !== "later").length,
     laterCount: book.notes.filter((n) => n.kind === "later" && !n.done).length,
+    tags: book.tags,
+    innerTags: [...new Set([...book.chapters.flatMap((c) => c.tags), ...book.notes.flatMap((n) => n.tags)])],
   };
 }
 

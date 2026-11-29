@@ -30,8 +30,15 @@ export interface ReviewCard {
   context: string;
 }
 
-/** An API failure with the server's one-line reason. */
-export class ApiError extends Error {}
+/** An API failure with the server's one-line reason, and a code when the page can act on it (e.g. "changed-since"). */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly code?: string,
+  ) {
+    super(message);
+  }
+}
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
@@ -46,7 +53,10 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   } catch {
     throw new ApiError(text.trim() || `HowBook answered ${res.status}.`);
   }
-  if (!res.ok) throw new ApiError((data as { error?: string }).error ?? `HowBook answered ${res.status}.`);
+  if (!res.ok) {
+    const err = data as { error?: string; code?: string };
+    throw new ApiError(err.error ?? `HowBook answered ${res.status}.`, err.code);
+  }
   return data as T;
 }
 
@@ -85,7 +95,7 @@ export function useLive<T>(kind: "book" | "flow", id: string): { doc: T | undefi
     const source = new EventSource(`/api/${kind}s/${encodeURIComponent(id)}/events`);
     source.onmessage = (e) => {
       const data = JSON.parse(e.data) as Record<string, T>;
-      if (data[kind]) setDoc(data[kind]);
+      if (data[kind]) setDoc((prev) => newer(prev, data[kind]!));
     };
     source.addEventListener("error", (e) => {
       const data = (e as MessageEvent).data;
@@ -96,7 +106,18 @@ export function useLive<T>(kind: "book" | "flow", id: string): { doc: T | undefi
     });
     return () => source.close();
   }, [kind, id]);
-  return { doc, error, set: setDoc };
+  const set = React.useCallback((next: T) => setDoc((prev) => newer(prev, next)), []);
+  return { doc, error, set };
+}
+
+/**
+ * The later of two saves of one document, by `updatedAt`. A reply to a request
+ * can arrive after the live feed already brought a later save (a change that
+ * failed at once); the older one must not win.
+ */
+export function newer<T>(prev: T | undefined, next: T): T {
+  const at = (d: T | undefined) => (d as { updatedAt?: string } | undefined)?.updatedAt ?? "";
+  return prev && at(next) && at(next) < at(prev) ? prev : next;
 }
 
 /** Fetches once per `deps` change; `reload` fetches again. */

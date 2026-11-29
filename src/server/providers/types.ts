@@ -46,4 +46,10 @@ export type ProviderId = "claude-cli" | "codex-cli" | "copilot-cli" | "anthropic
 /** A model call can take minutes when it researches; past this it is treated as stuck. */
 export const CALL_TIMEOUT_MS = 12 * 60 * 1000;
 
+/** The call timeout in force: CALL_TIMEOUT_MS, or $HOWBOOK_CALL_TIMEOUT_MS (tests use a short one). */
+export function callTimeoutMs(): number {
+  const n = Number(process.env.HOWBOOK_CALL_TIMEOUT_MS);
+  return Number.isFinite(n) && n > 0 ? n : CALL_TIMEOUT_MS;
+}
+
 export class ProviderError extends Error {}
