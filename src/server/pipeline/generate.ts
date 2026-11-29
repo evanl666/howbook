@@ -10,6 +10,7 @@ import * as trace from "../../shared/trace";
 import * as jsonExtract from "../jsonExtract";
 import * as providers from "../providers/index";
 import * as types from "../providers/types";
+import * as pageTitles from "../pageTitles";
 import * as store from "../store";
 import * as schema from "../../shared/schema";
 import * as blocks from "./blocks";
@@ -17,6 +18,7 @@ import * as history from "./history";
 import * as prompts from "./prompts";
 import * as repoContext from "./repoContext";
 import * as sessionBook from "./sessionBook";
+import * as titles from "./titles";
 import * as sessions from "../sessions";
 import * as inputs from "../inputs";
 import * as os from "node:os";
@@ -35,6 +37,10 @@ export const THREAD_ANSWER_CHARS = 1200;
 export const CHAPTER_TRANSCRIPT_CHARS = 60_000;
 /** Session transcript sent with a follow-up question: enough to find the moment asked about, quick to answer. */
 export const ASK_TRANSCRIPT_CHARS = 40_000;
+/** Characters of the request sent for a quick title: the gist is at the start. */
+export const QUICK_TITLE_REQUEST_CHARS = 1500;
+/** How long a quick title may take; a CLI starts in a few seconds, and past this the research's title comes soon anyway. */
+export const QUICK_TITLE_TIMEOUT_MS = 90_000;
 
 const running = new Map<string, AbortController>();
 
@@ -160,6 +166,21 @@ export function log(bookId: string, text: string): void {
     b.progress.push({ at: now(), text });
     if (b.progress.length > MAX_PROGRESS_LINES) b.progress.splice(0, b.progress.length - MAX_PROGRESS_LINES);
   });
+  const url = pageTitles.readingUrl(text);
+  if (url) void addPageTitle(bookId, text, url);
+}
+
+/** Puts the page's title on its "Reading <url>" lines once it is known, for the progress feed. */
+async function addPageTitle(bookId: string, text: string, url: string): Promise<void> {
+  const title = await pageTitles.pageTitle(url);
+  if (!title || !store.get(bookId)) return;
+  try {
+    store.update(bookId, (b) => {
+      for (const line of b.progress) if (line.text === text && !line.title) line.title = title;
+    });
+  } catch {
+    // The book went away meanwhile.
+  }
 }
 
 export interface NewBook {
@@ -235,7 +256,7 @@ export async function createBook(input: NewBook): Promise<schema.Book> {
     id: blocks.newId("book"),
     schemaVersion: 1,
     tags: [],
-    title: session ? session.title : input.mode === "repo" ? repo!.name : promptText.slice(0, 80) || article?.title.slice(0, 80) || "Untitled",
+    title: session ? titles.draftTitle(session.title) || session.title : input.mode === "repo" ? repo!.name : titles.draftTitle(promptText) || titles.draftTitle(article?.title ?? "") || "Untitled",
     subtitle: "",
     mode: input.mode,
     prompt: promptText,
@@ -264,8 +285,41 @@ export async function createBook(input: NewBook): Promise<schema.Book> {
     createdAt: now(),
     updatedAt: now(),
   });
+  if ((input.mode === "topic" || input.mode === "text") && (promptText || article?.title)) void nameBook(book.id, provider, promptText || article!.title);
   void run(book.id, provider);
   return book;
+}
+
+/**
+ * Asks the model for a short title in parallel with the research, so the page shows a real
+ * title in seconds instead of the reader's prompt. Failures are quiet: the draft title stays
+ * and the research's own title replaces it later.
+ *
+ * @param bookId The book just created, still showing its draft title.
+ * @param provider The provider the book is written with.
+ * @param request What the reader asked, or the article's title.
+ */
+export async function nameBook(bookId: string, provider: types.Provider, request: string): Promise<void> {
+  const draft = store.get(bookId)?.title;
+  try {
+    const res = await provider.complete({
+      system: prompts.SYSTEM,
+      prompt: prompts.quickTitlePrompt({ request: request.slice(0, QUICK_TITLE_REQUEST_CHARS), language: store.get(bookId)?.language ?? "auto" }),
+      signal: AbortSignal.timeout(QUICK_TITLE_TIMEOUT_MS),
+    });
+    const parsed = jsonExtract.extractJson(res.text) as { title?: unknown } | undefined;
+    const title = titles.cleanTitle(parsed?.title);
+    if (!store.get(bookId)) return;
+    store.update(bookId, (b) => {
+      b.costUsd += res.costUsd;
+      // Keep a name the reader gave, or one a later stage already set.
+      if (!title || b.titleByReader || b.titleSettled || b.title !== draft) return;
+      b.title = title;
+      b.titleSettled = true;
+    });
+  } catch {
+    // The draft title stays until the research names the book.
+  }
 }
 
 function isDir(p: string): boolean {
@@ -516,7 +570,7 @@ async function sketch(book: schema.Book, provider: types.Provider, signal: Abort
     }
     const lead = leadChapter(value.reply.intro, value.scene);
     keepCitedSteps(b, lead.blocks);
-    if (!b.titleByReader) b.title = value.reply.title;
+    if (!b.titleByReader && !b.titleSettled) b.title = value.reply.title;
     b.chapters = [lead, ...body(b)];
     b.costUsd += costUsd;
   });
@@ -614,7 +668,7 @@ export function applyPlan(b: schema.Book, plan: Plan, costUsd: number): schema.B
   }
   // A title the reader gave the book stays when it grows.
   if (!b.titleByReader) {
-    b.title = plan.title;
+    if (!b.titleSettled) b.title = plan.title;
     b.subtitle = plan.subtitle;
   }
   b.glossary = plan.glossary;
@@ -1061,7 +1115,7 @@ export function narrateLead(bookId: string, opts: { provider?: string } = {}): P
         branches: current.scene.branches?.map((br) => ({ ...br, steps: br.steps.map(apply) })),
       };
       if (value.title) {
-        if (!b.titleByReader) b.title = value.title;
+        if (!b.titleByReader && !b.titleSettled) b.title = value.title;
         lead.title = value.title;
       }
       setIntro(lead, value.intro);

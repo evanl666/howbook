@@ -1,6 +1,7 @@
 import * as React from "react";
 import type * as schema from "../../../src/shared/schema";
 import * as api from "../lib/api";
+import * as progress from "../lib/progress";
 import * as router from "../lib/router";
 import * as toastLib from "../lib/toast";
 import { Icon } from "../components/Icon";
@@ -15,8 +16,8 @@ const ORIGIN_LABEL: Record<schema.FlowOrigin, string> = {
   json: "Imported",
 };
 
-/** Progress lines shown while working: enough to see it move, few enough to read. */
-const FEED_LINES = 6;
+/** Sources listed while working; the rest is a count, so the list never pushes the page around. */
+const MAX_SOURCE_ROWS = 6;
 
 /** Live "working for 0:42" counter, so a long wait never looks stuck. */
 export function useElapsed(since: string | undefined, running: boolean): string {
@@ -31,18 +32,50 @@ export function useElapsed(since: string | undefined, running: boolean): string 
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-export function ProgressFeed({ lines, since, running }: { lines: { text: string }[]; since?: string; running: boolean }) {
+/** The site's own icon, or a globe when it has none. */
+function Favicon({ host }: { host?: string }) {
+  const [failed, setFailed] = React.useState(false);
+  if (!host || failed) return <Icon name="globe" size={14} />;
+  return <img src={`https://${host}/favicon.ico`} alt="" width={14} height={14} loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
+}
+
+/** What the model is doing while it works: one status line, the sources it read, and a quiet timer. */
+export function ProgressFeed({ lines, since, running }: { lines: schema.ProgressLine[]; since?: string; running: boolean }) {
   const elapsed = useElapsed(since, running);
-  const shown = lines.map((l) => l.text).filter((t, i, all) => t !== all[i - 1]).slice(-FEED_LINES);
+  const { status, sources } = progress.digest(lines);
+  const shown = sources.slice(0, MAX_SOURCE_ROWS);
   return (
-    <div className="working-box">
-      <div className="spinner" />
-      <div className="feed" aria-live="polite">
-        {shown.map((l, i) => (
-          <div key={i}>{l}</div>
-        ))}
+    <div className="progress" aria-live="polite">
+      <div className="progress-now">
+        {running && <span className="spinner sm" />}
+        <span className="progress-status">{status || "Getting started"}</span>
+        <span className="progress-time">{elapsed}</span>
       </div>
-      <div className="small">{elapsed}</div>
+      {shown.length > 0 && (
+        <ul className="progress-sources">
+          {shown.map((s) => (
+            <li key={s.key}>
+              {s.kind === "web" ? (
+                <a href={s.url} target="_blank" rel="noreferrer" title={s.url}>
+                  <span className="fav">
+                    <Favicon host={s.host} />
+                  </span>
+                  <span className="t">{s.title}</span>
+                  <span className="d">{s.host}</span>
+                </a>
+              ) : (
+                <span className="file">
+                  <span className="fav">
+                    <Icon name="file" size={14} />
+                  </span>
+                  <span className="t mono">{s.title}</span>
+                </span>
+              )}
+            </li>
+          ))}
+          {sources.length > shown.length && <li className="more">+{sources.length - shown.length} more</li>}
+        </ul>
+      )}
     </div>
   );
 }

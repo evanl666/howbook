@@ -13,10 +13,20 @@ import * as types from "./types";
 const VERSION_CHECK_TIMEOUT_MS = 15_000;
 /** Longest activity line, so one long query does not flood the progress feed. */
 const MAX_ACTIVITY_CHARS = 90;
+/** A failure reason is longer than an activity line: it must keep "try again at …" and similar advice. */
+const MAX_FAILURE_CHARS = 240;
 
-function shorten(text: string): string {
+/** Longest URL kept in a "Reading <url>" line: whole, so the page can show its site and title, but bounded. */
+const MAX_URL_CHARS = 500;
+
+/** A "Reading <url>" line with the URL kept whole (up to MAX_URL_CHARS). */
+function readingUrl(url: string): string {
+  return `Reading ${url.replace(/\s+/g, "").slice(0, MAX_URL_CHARS)}`;
+}
+
+function shorten(text: string, max = MAX_ACTIVITY_CHARS): string {
   const oneLine = text.replace(/\s+/g, " ").trim();
-  return oneLine.length > MAX_ACTIVITY_CHARS ? `${oneLine.slice(0, MAX_ACTIVITY_CHARS - 1)}…` : oneLine;
+  return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
 }
 
 /** A child environment without markers that make a nested CLI think it runs inside itself. */
@@ -54,7 +64,7 @@ export function failureDetail(name: string, result: RunResult, ownError?: string
   if (result.timedOut) return `${name} took longer than ${Math.round(types.callTimeoutMs() / 60_000) || 1} min and was stopped. Try again, or ask for a smaller change.`;
   if (result.aborted) return "Stopped.";
   const last = result.stderr.trim().split("\n").pop()?.trim();
-  return `${name} stopped without an answer: ${shorten(ownError || last || (result.code === null ? "it was ended from outside" : `exit code ${result.code}`))}`;
+  return `${name} stopped without an answer: ${shorten(ownError || last || (result.code === null ? "it was ended from outside" : `exit code ${result.code}`), MAX_FAILURE_CHARS)}`;
 }
 
 /**
@@ -140,7 +150,7 @@ export function claudeActivity(name: string, input: Record<string, unknown>): st
     case "WebSearch":
       return `Searching: ${shorten(s("query"))}`;
     case "WebFetch":
-      return `Reading ${shorten(s("url"))}`;
+      return readingUrl(s("url"));
     case "Read":
       return `Reading ${shorten(path.basename(s("file_path")))}`;
     case "Grep":
@@ -225,12 +235,27 @@ export class ClaudeCliProvider implements types.Provider {
   }
 }
 
+/**
+ * The reason Codex gives when a turn fails ("You've hit your usage limit…"), from an
+ * `error` or `turn.failed` JSONL event; undefined for any other event.
+ */
+export function codexError(event: Record<string, unknown>): string | undefined {
+  const message = event.type === "error" ? event.message : event.type === "turn.failed" ? (event.error as { message?: unknown } | undefined)?.message : undefined;
+  return typeof message === "string" && message.trim() ? message.trim() : undefined;
+}
+
 /** Turns a Codex JSONL event into an activity line, or undefined. */
 export function codexActivity(event: Record<string, unknown>): string | undefined {
   if (event.type !== "item.started" && event.type !== "item.completed") return undefined;
   const item = (event.item ?? {}) as Record<string, unknown>;
-  if (item.type === "web_search" && event.type === "item.started") {
-    return `Searching: ${shorten(String(item.query ?? ""))}`;
+  if (item.type === "web_search") {
+    // Codex starts a search with an empty query and fills it in (or a page it opened) on completion.
+    const action = (item.action ?? {}) as Record<string, unknown>;
+    const query = String(item.query || action.query || "").trim();
+    const url = typeof action.url === "string" ? action.url : "";
+    if (event.type === "item.started") return query ? `Searching: ${shorten(query)}` : "Searching the web";
+    if (/^https?:\/\//.test(url)) return readingUrl(url);
+    return query ? `Searching: ${shorten(query)}` : undefined;
   }
   if (item.type === "command_execution" && event.type === "item.started") {
     return `Running ${shorten(String(item.command ?? ""))}`;
@@ -262,6 +287,7 @@ export class CodexCliProvider implements types.Provider {
     const cwd = options.tools?.repoRoot ?? outDir;
     args.push("-C", cwd, "-");
     const prompt = `${options.system}\n\n---\n\n${options.prompt}`;
+    let ownError: string | undefined;
     try {
       const result = await run(
         this.bin,
@@ -270,7 +296,9 @@ export class CodexCliProvider implements types.Provider {
         cwd,
         (line) => {
           try {
-            const activity = codexActivity(JSON.parse(line));
+            const event = JSON.parse(line) as Record<string, unknown>;
+            ownError = codexError(event) ?? ownError;
+            const activity = codexActivity(event);
             if (activity) options.onActivity?.(activity);
           } catch {
             // Non-JSON lines are banners; nothing to show.
@@ -278,7 +306,7 @@ export class CodexCliProvider implements types.Provider {
         },
         options.signal,
       );
-      if (!fs.existsSync(outFile)) throw new types.ProviderError(failureDetail("Codex", result));
+      if (!fs.existsSync(outFile)) throw new types.ProviderError(failureDetail("Codex", result, ownError));
       return { text: fs.readFileSync(outFile, "utf8"), costUsd: 0 };
     } finally {
       fs.rmSync(outDir, { recursive: true, force: true });
@@ -301,7 +329,7 @@ export function copilotActivity(name: string, args: Record<string, unknown>): st
     case "web_search":
       return `Searching: ${shorten(s("query"))}`;
     case "web_fetch":
-      return `Reading ${shorten(s("url"))}`;
+      return readingUrl(s("url"));
     case "view":
       return `Reading ${shorten(path.basename(s("path")))}`;
     case "grep":
