@@ -8,8 +8,8 @@ import * as z from "zod";
 import * as review from "../shared/review";
 import * as schema from "../shared/schema";
 import * as tagLib from "../shared/tags";
-import * as examples from "./examples";
 import * as exporter from "./export";
+import * as library from "./library";
 import * as blocks from "./pipeline/blocks";
 import * as history from "./pipeline/history";
 import * as flowPipeline from "./pipeline/flow";
@@ -68,6 +68,16 @@ class HttpError extends Error {
     readonly code?: string,
   ) {
     super(message);
+  }
+}
+
+/** Runs a library change, turning its refusals into HTTP errors. */
+function shelve<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (e) {
+    if (e instanceof library.LibraryError) throw new HttpError(e.message, e.status);
+    throw e;
   }
 }
 
@@ -211,8 +221,9 @@ export function createApp(): hono.Hono {
   app.get("/api/books/:id", (c) => c.json({ book: needBook(c.req.param("id")) }));
   app.get("/api/books/:id/events", (c) => live(c, store.books, c.req.param("id"), "book"));
   app.delete("/api/books/:id", (c) => {
+    needBook(c.req.param("id"));
     generate.cancel(c.req.param("id"));
-    return c.json({ ok: store.remove(c.req.param("id")) });
+    return c.json({ ok: true, trash: shelve(() => library.trashItem("book", c.req.param("id"))) });
   });
   app.patch("/api/books/:id", async (c) => {
     const patch = await body(c, z.object({ title: z.string().optional(), subtitle: z.string().optional(), tags: TagList.optional() }));
@@ -541,7 +552,10 @@ export function createApp(): hono.Hono {
   });
   app.get("/api/flows/:id", (c) => c.json({ flow: needFlow(c.req.param("id")) }));
   app.get("/api/flows/:id/events", (c) => live(c, store.flows, c.req.param("id"), "flow"));
-  app.delete("/api/flows/:id", (c) => c.json({ ok: store.flows.remove(c.req.param("id")) }));
+  app.delete("/api/flows/:id", (c) => {
+    needFlow(c.req.param("id"));
+    return c.json({ ok: true, trash: shelve(() => library.trashItem("flow", c.req.param("id"))) });
+  });
   app.patch("/api/flows/:id", async (c) => {
     const patch = await body(c, z.object({ title: z.string().min(1).optional(), intro: z.string().optional() }));
     needFlow(c.req.param("id"));
@@ -570,15 +584,27 @@ export function createApp(): hono.Hono {
     return download(c, exporter.exportHtml({ kind: "flow", flow }), flow.title);
   });
 
-  // Examples
-  app.get("/api/examples", (c) => c.json({ examples: examples.list() }));
-  app.post("/api/examples/:name", (c) => {
-    try {
-      return c.json(examples.open(c.req.param("name")));
-    } catch (e) {
-      throw new HttpError((e as Error).message, 404);
-    }
+  // Library: folders, where each book sits, and undoable deletes
+  app.get("/api/library", (c) => c.json(library.view()));
+  app.post("/api/folders", async (c) => {
+    const input = await body(c, z.object({ name: z.string(), parent: z.string().nullable().optional() }));
+    return c.json({ folder: shelve(() => library.createFolder(input.name, input.parent ?? null)) });
   });
+  app.patch("/api/folders/:id", async (c) => {
+    const patch = await body(c, z.object({ name: z.string().optional(), parent: z.string().nullable().optional(), collapsed: z.boolean().optional() }));
+    return c.json({ folder: shelve(() => library.updateFolder(c.req.param("id"), patch)) });
+  });
+  app.delete("/api/folders/:id", (c) => {
+    const contents = c.req.query("contents") ?? "keep";
+    if (contents !== "keep" && contents !== "delete") throw new HttpError('contents must be "keep" or "delete".');
+    return c.json(shelve(() => library.deleteFolder(c.req.param("id"), contents, (kind, id) => kind === "book" && generate.cancel(id))));
+  });
+  app.post("/api/library/move", async (c) => {
+    const input = await body(c, z.object({ kind: library.ItemKind, id: z.string(), folder: z.string().nullable() }));
+    shelve(() => library.move(input.kind, input.id, input.folder));
+    return c.json(library.view());
+  });
+  app.post("/api/trash/:id/restore", (c) => c.json(shelve(() => library.restore(c.req.param("id")))));
 
   app.all("/api/*", (c) => fail(c, "Unknown API route.", 404));
 

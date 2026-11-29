@@ -543,6 +543,8 @@ async function run(bookId: string, provider: types.Provider): Promise<void> {
       b.progress.push({ at: now(), text: failed ? `Finished with ${failed} chapter(s) missing` : "Book ready" });
     });
   } catch (e) {
+    // Deleted while it was being written: nothing is left to mark.
+    if (!store.get(bookId)) return;
     const message = controller.signal.aborted ? "Stopped." : (e as Error).message;
     store.update(bookId, (b) => {
       b.status = "error";

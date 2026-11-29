@@ -8,6 +8,7 @@ import * as router from "../lib/router";
 import * as toastLib from "../lib/toast";
 import { BlockView, type BlockHandlers } from "../components/Blocks";
 import { Icon } from "../components/Icon";
+import * as library from "../components/Library";
 import { highlight, Markdown, MdContext } from "../components/Markdown";
 import * as outline from "../components/Outline";
 import * as refine from "../components/Refine";
@@ -135,6 +136,8 @@ function rangeFor(root: Element, quote: string): Range | null {
 
 export function BookPage({ id }: { id: string }) {
   const toast = toastLib.useToast();
+  const actions = library.useLibraryActions();
+  const folderPath = library.useFolderPath(id);
   const { doc: book, error, set } = api.useLive<schema.Book>("book", id);
   const [tab, setTab] = React.useState<Tab>("ask");
   // On a phone the panel covers half the screen: open it only when asked.
@@ -427,7 +430,7 @@ export function BookPage({ id }: { id: string }) {
         </aside>
 
         <div className="reader-wrap" style={{ minWidth: 0 }}>
-          <PageHead crumb="Books" title={book.title}>
+          <PageHead crumb={folderPath[folderPath.length - 1] ?? "Library"} title={book.title}>
             <button className="text" onClick={() => (window.location.href = `/api/books/${id}/export`)} title="One HTML file with every diagram, playable anywhere">
               <Icon name="download" />
               HTML
@@ -447,16 +450,11 @@ export function BookPage({ id }: { id: string }) {
                       Stop writing
                     </button>
                   )}
-                  <button
-                    style={{ color: "var(--red)" }}
-                    onClick={async () => {
-                      close();
-                      if (!confirm("Delete this book, with its notes and questions?")) return;
-                      await api.del(`/api/books/${id}`);
-                      api.libraryChanged();
-                      router.navigate("/");
-                    }}
-                  >
+                  <button onClick={() => (close(), actions.moveTo({ kind: "book", id, title: book.title }))}>
+                    <Icon name="dir" />
+                    Move to…
+                  </button>
+                  <button style={{ color: "var(--red)" }} onClick={() => (close(), actions.remove({ kind: "book", id, title: book.title }))}>
                     <Icon name="trash" />
                     Delete
                   </button>

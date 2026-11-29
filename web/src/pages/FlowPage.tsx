@@ -5,6 +5,7 @@ import * as progress from "../lib/progress";
 import * as router from "../lib/router";
 import * as toastLib from "../lib/toast";
 import { Icon } from "../components/Icon";
+import * as library from "../components/Library";
 import { Markdown, MdContext } from "../components/Markdown";
 import { ScenePlayer } from "../components/ScenePlayer";
 
@@ -148,6 +149,8 @@ export function SourceList({ sources }: { sources: schema.Source[] }) {
 /** One Flow: the stage up front, the intro above it, ways to change it below. */
 export function FlowPage({ id }: { id: string }) {
   const toast = toastLib.useToast();
+  const actions = library.useLibraryActions();
+  const folderPath = library.useFolderPath(id);
   const { doc: flow, error, set } = api.useLive<schema.Flow>("flow", id);
   const [instruction, setInstruction] = React.useState("");
   const [busy, setBusy] = React.useState(false);
@@ -167,12 +170,6 @@ export function FlowPage({ id }: { id: string }) {
     } finally {
       setBusy(false);
     }
-  };
-  const remove = async () => {
-    if (!confirm("Delete this flow?")) return;
-    await api.del(`/api/flows/${id}`);
-    api.libraryChanged();
-    router.navigate("/");
   };
   const again = async () => {
     if (!flow) return;
@@ -195,7 +192,7 @@ export function FlowPage({ id }: { id: string }) {
   const lastLine = flow.progress[flow.progress.length - 1]?.text;
   return (
     <MdContext.Provider value={md}>
-      <PageHead crumb="Flows" title={flow.title}>
+      <PageHead crumb={folderPath[folderPath.length - 1] ?? "Library"} title={flow.title}>
         {flow.scene && (
           <button className="text" onClick={exportHtml} title="One HTML file that plays anywhere, no install">
             <Icon name="download" />
@@ -211,7 +208,11 @@ export function FlowPage({ id }: { id: string }) {
                   Make it again
                 </button>
               )}
-              <button className="danger" onClick={() => (close(), void remove())} style={{ color: "var(--red)" }}>
+              <button onClick={() => (close(), actions.moveTo({ kind: "flow", id, title: flow.title }))}>
+                <Icon name="dir" />
+                Move to…
+              </button>
+              <button className="danger" onClick={() => (close(), actions.remove({ kind: "flow", id, title: flow.title }))} style={{ color: "var(--red)" }}>
                 <Icon name="trash" />
                 Delete
               </button>

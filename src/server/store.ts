@@ -35,6 +35,11 @@ export class Collection<T extends { id: string; updatedAt: string }> {
     return path.join(this.dir(), `${id}.json`);
   }
 
+  /** Where the document's file is (it may not exist). */
+  path(id: string): string {
+    return this.file(id);
+  }
+
   /** Loads a document, or undefined when there is none with this id. */
   get(id: string): T | undefined {
     let text: string;
