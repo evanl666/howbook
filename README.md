@@ -16,7 +16,7 @@ howbook "how does a database index make queries fast"
 howbook github.com/sindresorhus/p-limit      # or a link, a PDF, a folder, notes
 ```
 
-Uses the Claude Code, Codex or GitHub Copilot CLI you are already signed in to, or an API key. Everything stays on your machine. The examples open with no model at all, led by a full walkthrough of Claude Code building a crash-safe URL shortener.
+Uses the Claude Code, Codex or GitHub Copilot CLI you are already signed in to, or an API key. Everything stays on your machine.
 
 ## What you get
 
@@ -48,6 +48,7 @@ Paste or drop anything; HowBook works out what it is.
 - **Notes that stay.** Highlights, margin notes and read-later marks stay attached through rewrites; when the text under a note changed, the note says so.
 - **Cards that come back.** Turn any line into a recall card; *Review* brings it back with spaced repetition.
 - **A library you can search.** Books, notes and changes save as you go and are there after a restart. Search finds a line, a note or a question across everything.
+- **Folders, as deep as you like.** Drag books into folders and folders into folders, or use *Move to…* on a phone. Delete a book or a folder and *Undo* brings it back; deleted things are cleared out after 30 days.
 
 <table>
 <tr><td><img src="docs/agent-walkthrough.png" alt="A walkthrough of a Claude Code session, each claim linked to its session step"></td><td><img src="docs/refine.png" alt="Changing one paragraph: expand, simpler, add example, add diagram, it's wrong"></td></tr>
@@ -70,7 +71,7 @@ Needs Node 20 or newer and one model:
 npx github:evanl666/howbook                       # or: npm i -g github:evanl666/howbook && howbook
 ```
 
-It opens `http://localhost:4477`. The bundled examples, Mermaid diagrams and trace replays work with no model at all. Agent sessions are read from `~/.claude`, `~/.codex` and `~/.copilot` on your machine and never leave it, except as context for the model you picked.
+It opens `http://localhost:4477`. Mermaid diagrams and trace replays work with no model at all. Agent sessions are read from `~/.claude`, `~/.codex` and `~/.copilot` on your machine and never leave it, except as context for the model you picked.
 
 ## Command line
 

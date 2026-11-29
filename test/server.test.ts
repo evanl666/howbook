@@ -373,6 +373,46 @@ describe("keeping a knowledge base (bug bash regressions)", () => {
     expect(blockIn(book, a.id)).toEqual(a);
   });
 
+  it("deletes a book while it is written without a crash, hides it, and Undo brings it back stopped", async () => {
+    const hang = (o: Opts) => new Promise<Result>((_, reject) => o.signal?.addEventListener("abort", () => reject(new Error("Stopped."))));
+    await withReply("", hang, async () => {
+      const id = await newBook("deleting mid-write");
+      const del = await call("DELETE", `/api/books/${id}`);
+      expect(del.data).toMatchObject({ ok: true, trash: expect.stringMatching(/^del-/) });
+      await new Promise((r) => setTimeout(r, 20));
+      expect((await call("GET", `/api/books/${id}`)).status).toBe(404);
+      expect((await call("GET", "/api/books")).data.books.some((b: any) => b.id === id)).toBe(false);
+      expect((await call("GET", "/api/search?q=deleting")).data.hits).toEqual([]);
+      expect((await call("DELETE", `/api/books/${id}`)).status).toBe(404);
+
+      expect((await call("POST", `/api/trash/${del.data.trash}/restore`)).status).toBe(200);
+      const back = (await call("GET", `/api/books/${id}`)).data.book;
+      expect(back.status).toBe("error");
+      expect((await call("POST", `/api/trash/${del.data.trash}/restore`)).status).toBe(404);
+    });
+  });
+
+  it("organizes books into nested folders over the API, refusing loops, and undoes a folder delete", async () => {
+    const id = await newBook("folders");
+    await ready(id);
+    const top = (await call("POST", "/api/folders", { name: "Systems" })).data.folder;
+    const low = (await call("POST", "/api/folders", { name: "Agents", parent: top.id })).data.folder;
+    expect((await call("POST", "/api/folders", { name: " " })).status).toBe(400);
+    expect((await call("PATCH", `/api/folders/${top.id}`, { parent: low.id })).status).toBe(409);
+    expect((await call("PATCH", `/api/folders/${low.id}`, { name: "AI agents" })).data.folder.name).toBe("AI agents");
+    expect((await call("POST", "/api/library/move", { kind: "book", id, folder: low.id })).data.placement[id]).toBe(low.id);
+    expect((await call("POST", "/api/library/move", { kind: "book", id: "book-missing", folder: null })).status).toBe(404);
+    expect((await call("DELETE", `/api/folders/${top.id}?contents=everything`)).status).toBe(400);
+
+    const gone = await call("DELETE", `/api/folders/${top.id}?contents=delete`);
+    expect(gone.data.items).toBe(1);
+    expect((await call("GET", `/api/books/${id}`)).status).toBe(404);
+    expect((await call("GET", "/api/library")).data.folders.some((f: any) => f.id === top.id || f.id === low.id)).toBe(false);
+    await call("POST", `/api/trash/${gone.data.trash}/restore`);
+    expect((await call("GET", "/api/library")).data.placement[id]).toBe(low.id);
+    expect((await call("GET", `/api/books/${id}`)).data.book.status).toBe("ready");
+  });
+
   it("a note flagged after its text changed can be confirmed as still right", async () => {
     const id = await newBook("confirm notes");
     let book = await ready(id);

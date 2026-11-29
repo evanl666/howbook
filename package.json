@@ -55,7 +55,6 @@
     "howbook": "dist/cli.js"
   },
   "files": [
-    "examples",
     "dist"
   ],
   "engines": {

@@ -5,14 +5,7 @@ import * as api from "../lib/api";
 import * as router from "../lib/router";
 import * as toastLib from "../lib/toast";
 import { Icon } from "../components/Icon";
-
-interface Example {
-  name: string;
-  kind: "flow" | "book";
-  title: string;
-  description: string;
-  agent?: schema.AgentKind;
-}
+import * as library from "../components/Library";
 
 /** What the box is about besides the typed text. */
 type Attachment =
@@ -27,8 +20,8 @@ type Kind = "session" | "repo" | "trace" | "pdf" | "mermaid" | "material" | "git
 const LONG_TEXT_CHARS = 600;
 /** Recent sessions shown on the home page; the picker has the rest. */
 const RECENT_SESSIONS = 3;
-/** Small example tiles under the featured one: one row on a laptop screen. */
-const MORE_EXAMPLES = 4;
+/** Below this width there is no sidebar, so the home page shows the library itself (matches styles.css). */
+const NARROW = "(max-width: 860px)";
 const MERMAID_START = /^\s*(sequenceDiagram|flowchart\s|graph\s)/;
 const GITHUB_REPO = /^(https?:\/\/)?(www\.)?github\.com\/[\w.-]+\/[\w.-]+(\.git)?(\/tree\/[^/\s]+)?\/?$/i;
 const LINK = /^https?:\/\/\S+$/i;
@@ -180,7 +173,19 @@ function shortLabel(label: string): string {
   return label.replace(/\s*\([^)]*\)\s*$/, "");
 }
 
-/** The home page: one box for anything you want to understand, then examples and your own agent sessions. */
+/** Whether the window is narrower than `query` allows, following resizes. */
+function useMedia(query: string): boolean {
+  return React.useSyncExternalStore(
+    (l) => {
+      const m = window.matchMedia(query);
+      m.addEventListener("change", l);
+      return () => m.removeEventListener("change", l);
+    },
+    () => window.matchMedia(query).matches,
+  );
+}
+
+/** The home page: one box for anything you want to understand, then your recent agent sessions (and, on a phone, your library). */
 export function Home() {
   const toast = toastLib.useToast();
   const [text, setText] = React.useState("");
@@ -194,7 +199,7 @@ export function Home() {
   const [sending, setSending] = React.useState(false);
   const [error, setError] = React.useState("");
   const providers = api.useFetch<{ providers: api.ProviderStatus[] }>("/api/providers");
-  const examples = api.useFetch<{ examples: Example[] }>("/api/examples");
+  const narrow = useMedia(NARROW);
   const recent = api.useFetch<{ sessions: schema.SessionListItem[] }>("/api/sessions");
   const fileRef = React.useRef<HTMLInputElement>(null);
   const areaRef = React.useRef<HTMLTextAreaElement>(null);
@@ -258,16 +263,6 @@ export function Home() {
     }
   };
 
-  const openExample = async (ex: Example) => {
-    try {
-      const res = await api.post<{ kind: "flow" | "book"; id: string }>(`/api/examples/${encodeURIComponent(ex.name)}`);
-      api.libraryChanged();
-      router.navigate(`/${res.kind}/${res.id}`);
-    } catch (e) {
-      toast((e as Error).message);
-    }
-  };
-
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key !== "Enter" || e.shiftKey) return;
     if (kind === "mermaid" || kind === "material") {
@@ -288,9 +283,6 @@ export function Home() {
             ? "What was this request? (optional)"
             : "Ask how something works, or paste a GitHub repo, a link, notes or a Mermaid diagram.";
   const hint = HINT[kind];
-  const exList = examples.data?.examples ?? [];
-  const featured = exList.find((e) => e.agent);
-  const more = exList.filter((e) => e !== featured).slice(0, MORE_EXAMPLES);
   const sessions = recent.data?.sessions.slice(0, RECENT_SESSIONS) ?? [];
 
   return (
@@ -422,7 +414,7 @@ export function Home() {
           ) : (
             <>
               <span className="dot failed" />
-              No model found. Sign in to Claude Code, Codex or GitHub Copilot CLI, or set ANTHROPIC_API_KEY or OPENAI_API_KEY. Mermaid, traces and the examples work without one.
+              No model found. Sign in to Claude Code, Codex or GitHub Copilot CLI, or set ANTHROPIC_API_KEY or OPENAI_API_KEY. Mermaid diagrams and traces work without one.
             </>
           )}
         </div>
@@ -448,61 +440,28 @@ export function Home() {
         ))}
       </div>
 
-      {(featured || sessions.length > 0) && (
-        <div className="section-title">
-          <Icon name="terminal" size={13} />
-          Learn how an agent built it
-          {sessions.length > 0 && (
-            <>
-              <span className="spacer" />
-              <button className="text small" onClick={() => setPicking(true)}>
-                All sessions
-              </button>
-            </>
-          )}
-        </div>
-      )}
-      {featured && (
-        <button className="feature" onClick={() => void openExample(featured)}>
-          <span className="row" style={{ gap: 8 }}>
-            <span className={`agent-badge ${featured.agent}`}>
-              <Icon name="terminal" size={13} />
-              {look.AGENT_LABEL[featured.agent!]}
-            </span>
-            <span className="small muted">Example · opens instantly</span>
-          </span>
-          <span className="ft">{featured.title}</span>
-          <span className="fd">{featured.description}</span>
-          <span className="fgo">
-            Watch the walkthrough
-            <Icon name="arrow" size={14} />
-          </span>
-        </button>
-      )}
       {sessions.length > 0 && (
-        <div className="session-list">
-          <div className="sl-head small muted">Your recent sessions</div>
-          {sessions.map((s) => (
-            <SessionRow key={s.file} s={s} onPick={() => pickSession(s)} action="Walk me through it" />
-          ))}
-        </div>
-      )}
-
-      {more.length > 0 && (
         <>
           <div className="section-title">
-            <Icon name="workflow" size={13} />
-            Diagrams to play · no model needed
+            <Icon name="terminal" size={13} />
+            Learn how an agent built it
+            <span className="spacer" />
+            <button className="text small" onClick={() => setPicking(true)}>
+              All sessions
+            </button>
           </div>
-          <div className="tiles">
-            {more.map((ex) => (
-              <button key={ex.name} className="tile" onClick={() => void openExample(ex)}>
-                <span className="t">{ex.title}</span>
-                <span className="d">{ex.description}</span>
-              </button>
+          <div className="session-list">
+            {sessions.map((s) => (
+              <SessionRow key={s.file} s={s} onPick={() => pickSession(s)} action="Walk me through it" />
             ))}
           </div>
         </>
+      )}
+
+      {narrow && (
+        <div className="home-library">
+          <library.LibraryTree path="/" />
+        </div>
       )}
 
       {picking && <SessionPicker onPick={pickSession} onClose={() => setPicking(false)} />}

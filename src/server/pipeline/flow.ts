@@ -282,6 +282,8 @@ async function runAi(
       f.progress.push({ at: now(), text: "Ready" });
     });
   } catch (e) {
+    // Deleted while the model worked: nothing is left to mark.
+    if (!store.flows.get(id)) return;
     store.flows.update(id, (f) => {
       // An edit or narration that fails leaves the earlier scene playable.
       f.status = f.scene ? "ready" : "error";
