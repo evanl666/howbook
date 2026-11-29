@@ -170,6 +170,8 @@ export function chapterPrompt(args: {
   knows: string;
   language: string;
   repo: boolean;
+  /** For a walkthrough of a coding-agent session: the agent's name. */
+  session?: string;
 }): string {
   return `You are writing chapter ${args.chapterIndex + 1} of ${args.chapterCount} of the book "${args.bookTitle}".
 ${readerLine(args.level, args.knows, args.language)}
@@ -182,7 +184,7 @@ ${args.chapter}
 
 SOURCES you may cite (cite as [s1] in markdown, and in scene step refs):
 ${args.sources}
-${args.repo ? "\nThis book is about a code repository. Read the files you need with your tools before writing. Code refs and file paths must be exact (real file, real line numbers you have read). Prefer showing real code with a ref over illustrations.\n" : ""}
+${args.session ? `\nThis book is a walkthrough of a ${args.session} session; the SOURCES above include its transcript.\n${SESSION_RULES}\n` : ""}${args.repo ? "\nThis book is about a code repository. Read the files you need with your tools before writing. Code refs and file paths must be exact (real file, real line numbers you have read). Prefer showing real code with a ref over illustrations.\n" : ""}
 Write the chapter: 900 to 1800 words of markdown in total, plus at least one scene (two if the chapter covers two processes), one or two callouts, and exactly one quiz at the end. Interleave: introduce with markdown, then the scene right where the process is described, then markdown that unpacks what the reader just watched.
 
 ${BLOCK_RULES}
@@ -216,17 +218,20 @@ export function askPrompt(args: {
   knows: string;
   language: string;
   repo: boolean;
+  session?: string;
+  /** The reader's own notes, marks and earlier questions in this book. */
+  reader?: string;
 }): string {
   return `The reader is reading the book "${args.bookTitle}", chapter "${args.chapterTitle}", and asks a follow-up question.
 ${readerLine(args.level, args.knows, args.language)}
-
+${args.reader ? `\n${args.reader}\n` : ""}
 WHAT THEY ARE LOOKING AT:
 ${args.context}
 ${args.quote ? `\nThey selected: "${args.quote}"\n` : ""}
 ${args.history ? `EARLIER QUESTIONS IN THIS THREAD:\n${args.history}\n` : ""}
 SOURCES you may cite as [s1]:
 ${args.sources}
-${args.repo ? "\nThis book is about a code repository; read the code with your tools when it helps, and cite exact files and lines.\n" : ""}
+${args.session ? `\nThis book is a walkthrough of a ${args.session} session; the SOURCES above include its transcript.\n${SESSION_RULES}\n` : ""}${args.repo ? "\nThis book is about a code repository; read the code with your tools when it helps, and cite exact files and lines.\n" : ""}
 QUESTION: ${args.question}
 HOW TO ANSWER: ${ASK_ACTIONS[args.action]}
 
@@ -268,10 +273,14 @@ ${previous.slice(0, 60_000)}
 Return the corrected, complete JSON object only.`;
 }
 
-/** One standalone animated diagram (Flow). */
-export function flowPrompt(args: { request: string; level: schema.Level; knows: string; language: string; web: boolean }): string {
+/** One standalone animated diagram: the lead of a quick book, or a legacy Flow. */
+export function flowPrompt(args: { request: string; material?: string; level: schema.Level; knows: string; language: string; web: boolean }): string {
+  const material = args.material
+    ? `\nThe reader gave this material. It is the primary source (id "u1"); base the diagram on it${args.web ? " and check it on the web" : ""}.\n<material>\n${args.material}\n</material>\n`
+    : "";
   return `The reader wants to SEE how this works, as one animated step-through diagram: ${args.request}
 ${readerLine(args.level, args.knows, args.language)}
+${material}
 ${args.web ? "First check the facts on the web (official docs, specs, well-known engineering posts); read 3 to 8 sources. " : ""}Then design ONE excellent scene that shows the process end to end, with a concrete running example, and 1 or 2 branches for the most instructive alternative paths (failure, cache miss, retry...).
 The narration must teach: each step says what happens and why. Payloads must be concrete and realistic.
 
@@ -315,4 +324,200 @@ Keep everything that the request does not touch. Keep the language of the existi
 ${SCENE_RULES}
 
 Return JSON: {"title":"...","intro":"updated intro (markdown, may be unchanged)","scene":{ ...the complete new scene... }}`;
+}
+
+/** The lead diagram of a repository: what it is and one real request through it. */
+export function repoSketchPrompt(args: { request: string; repoName: string; context: string; level: schema.Level; knows: string; language: string }): string {
+  return `The reader wants a first look at the code repository "${args.repoName}"${args.request.trim() ? `, with this focus: ${args.request}` : ""}.
+${readerLine(args.level, args.knows, args.language)}
+
+You can read the repository with your file tools. Here is what was already gathered:
+${args.context}
+
+Read the entry points and the main path through the code, then design ONE scene that follows the single most important flow (for a web app one real request; for a CLI one command; for a library the main call) through the real files and functions. Actors are the real parts (modules, services, the database). Step payloads show real names and data. Cite code with refs {"type":"code","file":"path","startLine":N,"endLine":M} you have read.
+
+${SCENE_RULES}
+
+Return JSON:
+{
+  "title": "short title",
+  "intro": "2 to 4 sentences of markdown: what this repository is, and what the reader is about to watch",
+  "sources": [],
+  "scene": { ... }
+}`;
+}
+
+/** How to read and cite a session transcript; shared by every session prompt. */
+export const SESSION_RULES = `THE SESSION is a numbered transcript of a coding agent at work. Each line starts with a step id like [e12]: USER is what the person asked, AGENT is what the agent said, TOOL is a command it ran or a file it read or wrote, with "→" the result (FAILED marks an error).
+- Every claim about what happened must cite its step: [e12] in markdown, {"type":"source","sourceId":"e12"} in scene step refs. Never cite a step id that is not in the transcript.
+- Explain WHY the agent made each important move, from its own words; when you infer a reason, say "probably".
+- Look for the turning points: the plan it made, forks (where it chose between options or changed course), failures it hit and how it found and fixed them, and what it verified.
+- Teach the ideas underneath (the technique, the library, the design pattern) so the reader could do it themselves, not just a log of what happened.`;
+
+/** The lead diagram of a coding-agent session: its key moves as a timeline. */
+export function sessionSketchPrompt(args: {
+  request: string;
+  agent: string;
+  title: string;
+  transcript: string;
+  filesWritten: string[];
+  hasCode: boolean;
+  level: schema.Level;
+  knows: string;
+  language: string;
+}): string {
+  return `The reader wants to learn how ${args.agent} built something in this session ("${args.title}")${args.request.trim() ? `, with this focus: ${args.request}` : ""}.
+${readerLine(args.level, args.knows, args.language)}
+
+${SESSION_RULES}
+${args.filesWritten.length ? `\nFiles the agent wrote: ${args.filesWritten.slice(0, 40).join(", ")}\n` : ""}${args.hasCode ? "The project folder is available to your file tools: read the final code where it helps, and cite real lines as code refs.\n" : ""}
+SESSION TRANSCRIPT:
+${args.transcript}
+
+Design ONE scene (layout "sequence") that replays the session's key moves in order, 6 to 14 steps:
+- Actors: the person ("user" kind), the agent ("model" kind, labeled "${args.agent}"), and the 2 to 5 things it worked with (the terminal, the tests, the main files or modules, git, the web), each with a short note.
+- Each step is one meaningful move (planning, writing a module, running tests, reading an error, fixing it), not every tool call. Payload: the concrete command, test result or code change. Narration: what it did AND why, so the reader learns the technique. Cite the steps it comes from.
+- Use a branch for a dead end, a failure it fixed, or an option it considered and dropped, when the session has one. Do not invent failures that did not happen.
+
+Return JSON:
+{
+  "title": "what was built, as a short title (e.g. 'How Claude Code built a rate-limited API')",
+  "intro": "3 to 5 sentences of markdown: what the person asked for, the agent's approach in one line, the most interesting turn, and what to watch for. Cite steps as [e3].",
+  "sources": [],
+  "scene": { ... }
+}`;
+}
+
+/** Planning the chapters of a walkthrough of a coding-agent session. */
+export function sessionResearchPrompt(args: {
+  request: string;
+  agent: string;
+  title: string;
+  transcript: string;
+  filesWritten: string[];
+  hasCode: boolean;
+  level: schema.Level;
+  knows: string;
+  language: string;
+  length: Length;
+}): string {
+  return `The reader wants to learn, in depth, how ${args.agent} built something in this session ("${args.title}")${args.request.trim() ? `, with this focus: ${args.request}` : ""}.
+${readerLine(args.level, args.knows, args.language)}
+
+${SESSION_RULES}
+${args.filesWritten.length ? `\nFiles the agent wrote: ${args.filesWritten.slice(0, 60).join(", ")}\n` : ""}${args.hasCode ? "The project folder is available to your file tools: read the final code to understand what the agent made.\n" : ""}
+SESSION TRANSCRIPT:
+${args.transcript}
+
+Your job now is PLANNING, not writing. Plan a book of ${CHAPTERS_BY_LENGTH[args.length]} chapters that teaches the reader to understand, and be able to redo, what the agent did:
+1. The goal and the starting point: what was asked, what existed, the agent's plan.
+2. One chapter per major part it built, explaining the design and the concepts behind it (with a scene of how it works at run time).
+3. A chapter on the turning points: forks, failures it hit, how it diagnosed and fixed them, and what it checked (skip it if the session had none, and say so in another chapter).
+4. A last chapter: how the finished thing works end to end and how to change or extend it safely.
+
+Return JSON:
+{
+  "title": "a clear book title",
+  "subtitle": "one line promise",
+  "sources": [],
+  "glossary": [{"term":"...","definition":"one plain sentence"}],
+  "chapters": [{"title":"...","goal":"what you will be able to explain after it, starting with a verb","points":["key point citing steps like e12"],"scenes":["what the scene shows"],"sourceIds":["e3","e12"],"files":["files the writer should read"]}]
+}
+sourceIds are the session step ids each chapter rests on. 8 to 20 glossary terms.`;
+}
+
+/** Added to a research prompt when the book grows from its lead diagram. */
+export function growContext(args: { lead: string; sources: string }): string {
+  return `
+
+THE READER HAS ALREADY SEEN this opening diagram with its short explanation:
+${args.lead}
+
+It already gives the big picture, so do not plan a chapter that only repeats it: chapter 1 should start one level deeper. Refer back to it where useful.
+SOURCES ALREADY IN THE BOOK (reuse these ids when you cite them; give new sources ids that are not in this list):
+${args.sources}`;
+}
+
+export const REFINE_ACTIONS: Record<schema.RefineAction, string> = {
+  expand: "Expand this part: add the missing detail, the mechanism underneath, and one concrete case. Keep everything that is right. Return the whole new version of the part.",
+  simpler: "Rewrite this part more simply: shorter sentences, fewer terms, an everyday analogy mapped back to the real thing. Keep the same facts. Return the whole new version of the part.",
+  example: "Write one concrete worked example with realistic values that shows this part in action. It is added right after the part; do not repeat the part itself.",
+  diagram: "Draw this part as a scene (an animated diagram) with a one-sentence markdown lead-in. It is added right after the part; do not repeat the part's text.",
+  fix: "The reader says this part is wrong. Check it carefully against the sources, the code and what you know. Correct what is wrong and keep what is right. If the part was actually right, keep it, and say why in the summary. Return the whole new version of the part.",
+  custom: "Change this part exactly as the reader asks, and nothing else. Return the whole new version of the part.",
+};
+
+/** Changes one part of a book (a paragraph, a diagram, a step) and leaves the rest alone. */
+export function refineBlockPrompt(args: {
+  bookTitle: string;
+  chapterTitle: string;
+  outline: string;
+  target: string;
+  quote?: string;
+  action: schema.RefineAction;
+  instruction: string;
+  sources: string;
+  reader: string;
+  level: schema.Level;
+  knows: string;
+  language: string;
+  repo: boolean;
+  session?: string;
+}): string {
+  return `The reader of the book "${args.bookTitle}" wants one part of chapter "${args.chapterTitle}" changed. Change only that part; the rest of the book stays as it is.
+${readerLine(args.level, args.knows, args.language)}
+
+THE CHAPTER AROUND IT (for context only, do not rewrite it):
+${args.outline}
+
+THE PART TO CHANGE:
+${args.target}
+${args.quote ? `\nThe reader selected: "${args.quote}"\n` : ""}
+WHAT TO DO: ${REFINE_ACTIONS[args.action]}
+${args.instruction ? `THE READER SAYS: ${args.instruction}\n` : ""}${args.reader ? `\n${args.reader}\n` : ""}
+SOURCES you may cite as [s1]:
+${args.sources}
+${args.session ? `\nThis book is a walkthrough of a ${args.session} session; the SOURCES above include its transcript.\n${SESSION_RULES}\n` : ""}${args.repo ? "\nThis book is about a code repository; read the code with your tools when it helps, and cite exact files and lines.\n" : ""}
+Match the language, tone and heading levels of the chapter. Keep citations that still apply.
+
+${BLOCK_RULES}
+
+${SCENE_RULES}
+
+Return JSON: {"blocks":[ ...the new block or blocks... ],"summary":"one short line for the reader: what you changed (or why nothing needed changing)"}`;
+}
+
+/** Rewrites a chapter by an instruction, keeping the blocks the reader marked as good word for word. */
+export function reviseChapterPrompt(args: {
+  bookTitle: string;
+  chapterTitle: string;
+  blocks: string;
+  kept: string[];
+  instruction: string;
+  sources: string;
+  reader: string;
+  level: schema.Level;
+  knows: string;
+  language: string;
+  repo: boolean;
+  session?: string;
+}): string {
+  return `The reader of the book "${args.bookTitle}" wants chapter "${args.chapterTitle}" revised.
+${readerLine(args.level, args.knows, args.language)}
+
+THE CHAPTER NOW, block by block (each with its id):
+${args.blocks}
+
+THE READER SAYS: ${args.instruction}
+${args.kept.length ? `\nThe reader marked these blocks as good. Keep each of them, unchanged, in your answer as {"keep":"<id>"}: ${args.kept.join(", ")}\n` : ""}${args.reader ? `\n${args.reader}\n` : ""}
+SOURCES you may cite as [s1]:
+${args.sources}
+${args.session ? `\nThis book is a walkthrough of a ${args.session} session; the SOURCES above include its transcript.\n${SESSION_RULES}\n` : ""}${args.repo ? "\nThis book is about a code repository; read the code with your tools when it helps, and cite exact files and lines.\n" : ""}
+Return the whole chapter in reading order. For every block you leave as it is, write {"keep":"<its id>"} instead of copying it: the reader's notes stay attached to it. Write only the blocks that change or are new.
+
+${BLOCK_RULES}
+
+${SCENE_RULES}
+
+Return JSON: {"blocks":[ {"keep":"md-1a2b"}, {"type":"markdown","md":"..."}, ... ],"summary":"one short line for the reader: what you changed"}`;
 }

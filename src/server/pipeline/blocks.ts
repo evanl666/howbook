@@ -178,3 +178,16 @@ function realCode(
   const code = repoTools.readLines(repoRoot, ref.file, start, end);
   return { block: { ...block, code, ref: { file: ref.file, startLine: start, endLine: end } } };
 }
+
+/**
+ * Checks one raw scene the way chapter scenes are checked.
+ *
+ * @param raw - The model's scene object.
+ * @param sourceIds - Source ids its steps may cite.
+ * @param repoRoot - For code books, the folder code refs must point into.
+ */
+export function checkScene(raw: unknown, sourceIds: Set<string>, repoRoot?: string): { scene?: schema.Scene; fatal: string[] } {
+  const n = normalizeBlocks([{ type: "scene", scene: raw }], { sourceIds, repoRoot });
+  const block = n.blocks[0];
+  return { scene: block?.type === "scene" ? block.scene : undefined, fatal: n.fatal };
+}

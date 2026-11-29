@@ -2,15 +2,24 @@
  * The book engine: research a topic, text or repository into a plan, write the
  * chapters in parallel, check every block, and answer follow-up questions.
  */
+import * as fs from "node:fs";
+import * as path from "node:path";
 import * as z from "zod";
+import * as mermaid from "../../shared/mermaid";
+import * as trace from "../../shared/trace";
 import * as jsonExtract from "../jsonExtract";
 import * as providers from "../providers/index";
 import * as types from "../providers/types";
 import * as store from "../store";
 import * as schema from "../../shared/schema";
 import * as blocks from "./blocks";
+import * as history from "./history";
 import * as prompts from "./prompts";
 import * as repoContext from "./repoContext";
+import * as sessionBook from "./sessionBook";
+import * as sessions from "../sessions";
+import * as inputs from "../inputs";
+import * as os from "node:os";
 
 /** Chapters written at once: faster books without tripping provider rate limits. */
 export const CHAPTER_CONCURRENCY = 3;
@@ -22,6 +31,10 @@ export const MAX_PROGRESS_LINES = 300;
 export const MAX_MATERIAL_CHARS = 120_000;
 /** Characters of an earlier answer included when a follow-up continues a thread. */
 export const THREAD_ANSWER_CHARS = 1200;
+/** Session transcript sent with each chapter: three chapters are written at once, so less than the plan gets. */
+export const CHAPTER_TRANSCRIPT_CHARS = 60_000;
+/** Session transcript sent with a follow-up question: enough to find the moment asked about, quick to answer. */
+export const ASK_TRANSCRIPT_CHARS = 40_000;
 
 const running = new Map<string, AbortController>();
 
@@ -67,6 +80,24 @@ const Plan = z.object({
     .min(1),
 });
 type Plan = z.infer<typeof Plan>;
+
+const LeadReply = z.object({
+  title: z.string().min(1),
+  intro: z.string().default(""),
+  sources: z
+    .array(z.object({ id: z.coerce.string(), title: z.coerce.string(), url: z.string().nullish(), publisher: z.string().nullish(), excerpt: z.string().nullish() }))
+    .default([]),
+  scene: z.unknown(),
+});
+
+const NarrateReply = z.object({
+  title: z.string().optional(),
+  intro: z.string().default(""),
+  actors: z.array(z.object({ id: z.coerce.string(), note: z.string().optional() })).default([]),
+  steps: z
+    .array(z.object({ id: z.coerce.string(), narration: z.string().min(1), payload: z.string().nullish(), state: z.array(schema.StateChange).nullish() }))
+    .min(1),
+});
 
 const ChapterReply = z.object({ summary: z.string().default(""), blocks: z.unknown() });
 const AskReply = z.object({ blocks: z.unknown(), followUps: z.array(z.coerce.string()).default([]) });
@@ -120,11 +151,11 @@ export async function callJson<T>(call: JsonCall<T>): Promise<{ value: T; costUs
   throw new types.ProviderError(`the model's reply could not be used: ${lastProblem}`);
 }
 
-function now(): string {
+export function now(): string {
   return new Date().toISOString();
 }
 
-function log(bookId: string, text: string): void {
+export function log(bookId: string, text: string): void {
   store.update(bookId, (b) => {
     b.progress.push({ at: now(), text });
     if (b.progress.length > MAX_PROGRESS_LINES) b.progress.splice(0, b.progress.length - MAX_PROGRESS_LINES);
@@ -135,7 +166,19 @@ export interface NewBook {
   mode: schema.BookMode;
   prompt: string;
   material?: string;
+  /** Text mode: a web page or PDF to read instead of pasted material. */
+  url?: string;
+  /** Text mode: an uploaded PDF, base64. */
+  pdf?: { name: string; data: string };
+  /** Repo mode: a folder on this computer, or a GitHub link (cloned first). */
   repoRoot?: string;
+  /** Session mode: the agent's log file (agent is inferred from where it lives when not given). */
+  sessionFile?: string;
+  sessionAgent?: schema.AgentKind;
+  /** Diagram mode: Mermaid text, a trace (HAR, OTLP, Jaeger JSON) or HowBook scene JSON. */
+  diagram?: { format: "mermaid" | "trace" | "json"; text: string };
+  /** quick (default): the lead diagram first, grown into a book on request; full: the whole book now. */
+  depth?: "quick" | "full";
   level: schema.Level;
   knows?: string;
   language?: string;
@@ -152,20 +195,46 @@ export interface NewBook {
  */
 export async function createBook(input: NewBook): Promise<schema.Book> {
   const promptText = input.prompt.trim();
+  if (input.mode === "diagram") return importDiagram(input);
   if (input.mode === "topic" && !promptText) throw new Error("Say what you want to understand.");
-  if (input.mode === "text" && !input.material?.trim()) throw new Error("Paste the text to learn from.");
+  if (input.mode === "text" && !input.material?.trim() && !input.url?.trim() && !input.pdf) throw new Error("Paste the text, a link or a PDF to learn from.");
   if (input.mode === "repo" && !input.repoRoot?.trim()) throw new Error("Give the path of a repository folder.");
+  if (input.mode === "session" && !input.sessionFile?.trim()) throw new Error("Pick a coding-agent session.");
+  let session: schema.SessionRef | undefined;
+  let repoRoot = input.repoRoot?.trim().replace(/^~(?=\/|$)/, os.homedir());
+  let article: inputs.Article | undefined;
+  if (input.mode === "text" && input.pdf) article = await inputs.pdfToText(Buffer.from(input.pdf.data, "base64"), input.pdf.name);
+  else if (input.mode === "text" && input.url?.trim() && !input.material?.trim()) article = await inputs.fetchArticle(input.url);
+  const github = input.mode === "repo" && repoRoot ? inputs.githubRepo(repoRoot) : undefined;
+  if (github) repoRoot = await inputs.cloneGithub(repoRoot!);
+  if (input.mode === "repo" && repoRoot && !isDir(repoRoot)) throw new Error(`No folder at ${repoRoot}.`);
+  if (input.mode === "session") {
+    const file = path.resolve(input.sessionFile!);
+    // Only logs inside the agents' own folders: the server must not read arbitrary files for a client.
+    const agent = sessions.agentOf(file);
+    if (!agent || (input.sessionAgent && input.sessionAgent !== agent)) throw new Error("That file is not a Claude Code, Codex or Copilot session log.");
+    const parsed = sessions.parseSession(agent, file);
+    if (!parsed.steps) throw new Error("This session has no steps to walk through.");
+    session = { agent, id: parsed.id, file, cwd: parsed.cwd, title: parsed.title, startedAt: parsed.startedAt, steps: parsed.steps, filesWritten: parsed.filesWritten };
+    // With the project folder still there, the model can read the final code and cite real lines.
+    repoRoot = parsed.cwd && isDir(parsed.cwd) ? parsed.cwd : undefined;
+  }
   const provider = await providers.pick(input.provider);
   let repo: schema.Book["repo"];
-  if (input.mode === "repo") {
-    const ctx = repoContext.scan(input.repoRoot!);
-    repo = { root: input.repoRoot!, name: ctx.name, head: ctx.head };
+  if (input.mode === "repo" || repoRoot) {
+    const ctx = repoContext.scan(repoRoot!);
+    repo = { root: repoRoot!, name: github ? `${github.owner}/${github.name}` : ctx.name, head: ctx.head };
   }
-  const material = input.material?.trim().slice(0, MAX_MATERIAL_CHARS);
+  const material = (article?.text ?? input.material)?.trim().slice(0, MAX_MATERIAL_CHARS);
+  const materialSource: schema.Source | undefined = article
+    ? { id: "u1", title: article.title, url: article.url, kind: article.url ? "web" : "user", excerpt: material!.slice(0, 400) }
+    : material
+      ? { id: "u1", title: "Your text", kind: "user", excerpt: material.slice(0, 400) }
+      : undefined;
   const book = store.save({
     id: blocks.newId("book"),
     schemaVersion: 1,
-    title: input.mode === "repo" ? repo!.name : promptText.slice(0, 80) || "Untitled",
+    title: session ? session.title : input.mode === "repo" ? repo!.name : promptText.slice(0, 80) || article?.title.slice(0, 80) || "Untitled",
     subtitle: "",
     mode: input.mode,
     prompt: promptText,
@@ -173,23 +242,145 @@ export async function createBook(input: NewBook): Promise<schema.Book> {
     knows: input.knows?.trim() ?? "",
     language: prompts.resolveLanguage(input.language, `${promptText} ${input.knows ?? ""}`),
     length: input.length ?? "standard",
-    web: input.mode === "repo" ? false : (input.web ?? true) && provider.webSearch,
+    web: input.mode === "repo" || input.mode === "session" ? false : (input.web ?? true) && provider.webSearch,
     material,
     provider: provider.id,
+    depth: input.depth ?? "quick",
+    session,
     repo,
     status: "researching",
     progress: [{ at: now(), text: `Started with ${provider.label}` }],
-    sources: material ? [{ id: "u1", title: "Your text", kind: "user", excerpt: material.slice(0, 400) }] : [],
+    sources: materialSource ? [materialSource] : [],
     glossary: [],
     chapters: [],
     notes: [],
     threads: [],
+    kept: [],
+    versions: [],
+    revising: [],
     costUsd: 0,
     createdAt: now(),
     updatedAt: now(),
   });
   void run(book.id, provider);
   return book;
+}
+
+function isDir(p: string): boolean {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** The chapter that holds the opening diagram, if the book has one. */
+export function leadOf(book: schema.Book): schema.Chapter | undefined {
+  return book.chapters.find((c) => c.kind === "lead");
+}
+
+/** The book's chapters after the lead. */
+function body(book: schema.Book): schema.Chapter[] {
+  return book.chapters.filter((c) => c.kind !== "lead");
+}
+
+/** A lead chapter: the short explanation, then the diagram. */
+export function leadChapter(intro: string, scene: schema.Scene): schema.Chapter {
+  const out: schema.Block[] = [];
+  if (intro.trim()) out.push({ id: blocks.newId("md"), type: "markdown", md: intro.trim() });
+  out.push({ id: blocks.newId("scene"), type: "scene", scene });
+  return { id: blocks.newId("ch"), kind: "lead", title: scene.title, status: "done", blocks: out };
+}
+
+const ORIGIN_CONTEXT: Record<schema.FlowOrigin, string> = {
+  ai: "",
+  json: "",
+  mermaid: "from a Mermaid diagram",
+  har: "from a real browser HAR recording",
+  otel: "from a real OpenTelemetry trace",
+};
+
+/**
+ * Makes a quick book from an imported diagram, with no model call: Mermaid, a real trace, or scene JSON.
+ *
+ * @throws MermaidError, TraceError or SyntaxError when the text cannot be read.
+ */
+export function importDiagram(input: NewBook): schema.Book {
+  const d = input.diagram;
+  if (!d?.text.trim()) throw new Error("Paste a Mermaid diagram or a trace.");
+  let raw: unknown;
+  let origin: schema.FlowOrigin;
+  if (d.format === "mermaid") {
+    raw = mermaid.parseMermaid(d.text);
+    origin = "mermaid";
+  } else if (d.format === "trace") {
+    const t = trace.traceToScene(JSON.parse(d.text));
+    raw = t.scene;
+    origin = t.origin;
+  } else {
+    const j = JSON.parse(d.text) as Record<string, unknown>;
+    raw = j.scene ?? j;
+    origin = "json";
+  }
+  const checked = blocks.checkScene(raw, new Set());
+  if (!checked.scene) throw new Error(checked.fatal[0] ?? "The diagram could not be used.");
+  const scene = checked.scene;
+  return store.save({
+    id: blocks.newId("book"),
+    schemaVersion: 1,
+    title: scene.title,
+    subtitle: "",
+    mode: "diagram",
+    origin,
+    prompt: input.prompt.trim(),
+    level: input.level,
+    knows: input.knows?.trim() ?? "",
+    language: input.language ?? "auto",
+    length: input.length ?? "standard",
+    web: input.web ?? true,
+    material: d.format === "mermaid" ? d.text.slice(0, MAX_MATERIAL_CHARS) : undefined,
+    provider: input.provider ?? "",
+    depth: "quick",
+    status: "ready",
+    progress: [{ at: now(), text: `Imported ${ORIGIN_CONTEXT[origin] ? ORIGIN_CONTEXT[origin].replace(/^from /, "") : "a diagram"}` }],
+    sources: [],
+    glossary: [],
+    chapters: [leadChapter(scene.caption ?? "", scene)],
+    notes: [],
+    threads: [],
+    kept: [],
+    versions: [],
+    revising: [],
+    costUsd: 0,
+    createdAt: now(),
+    updatedAt: now(),
+  });
+}
+
+/**
+ * Grows a quick book (just its diagram) into a full book: plans chapters that go
+ * deeper than the diagram and writes them, keeping the diagram, notes and questions.
+ *
+ * @throws Error when the book does not exist, is busy, or is already a full book.
+ */
+export async function grow(bookId: string, opts: { length?: prompts.Length; provider?: string } = {}): Promise<schema.Book> {
+  if (running.has(bookId)) throw new Error("This book is busy. Try again when it finishes.");
+  const book = store.get(bookId);
+  if (!book) throw new Error(`no book "${bookId}"`);
+  if (book.depth === "full" && body(book).length) throw new Error("This is already a full book.");
+  if (!leadOf(book)) throw new Error("Make the diagram first.");
+  const provider = await providers.pick(opts.provider || book.provider || undefined);
+  const next = store.update(bookId, (b) => {
+    b.depth = "full";
+    if (opts.length) b.length = opts.length;
+    b.provider = provider.id;
+    if (b.mode === "diagram") b.web = b.web && provider.webSearch;
+    b.status = "researching";
+    b.error = undefined;
+    b.progress.push({ at: now(), text: `Growing into a full book with ${provider.label}` });
+  });
+  void run(bookId, provider);
+  return next;
 }
 
 /**
@@ -203,7 +394,7 @@ export async function retry(bookId: string): Promise<schema.Book> {
   if (!book) throw new Error(`no book "${bookId}"`);
   const provider = await providers.pick(book.provider);
   const next = store.update(bookId, (b) => {
-    b.status = b.chapters.length ? "writing" : "researching";
+    b.status = body(b).length ? "writing" : "researching";
     b.error = undefined;
     for (const ch of b.chapters) if (ch.status !== "done") ch.status = "pending";
   });
@@ -216,12 +407,20 @@ async function run(bookId: string, provider: types.Provider): Promise<void> {
   running.set(bookId, controller);
   try {
     let book = store.get(bookId)!;
-    if (book.chapters.length === 0) book = await research(book, provider, controller.signal);
+    if (book.depth === "quick") {
+      if (leadOf(book)?.status !== "done") await sketch(book, provider, controller.signal);
+      store.update(bookId, (b) => {
+        b.status = "ready";
+        b.progress.push({ at: now(), text: "Diagram ready" });
+      });
+      return;
+    }
+    if (body(book).length === 0) book = await research(book, provider, controller.signal);
     await writeChapters(book, provider, controller.signal);
     const done = store.get(bookId)!;
-    const failed = done.chapters.filter((c) => c.status !== "done").length;
+    const failed = body(done).filter((c) => c.status !== "done").length;
     store.update(bookId, (b) => {
-      b.status = failed === done.chapters.length ? "error" : "ready";
+      b.status = failed === body(done).length ? "error" : "ready";
       if (failed) b.error = `${failed} chapter(s) could not be written. Retry to try them again.`;
       b.progress.push({ at: now(), text: failed ? `Finished with ${failed} chapter(s) missing` : "Book ready" });
     });
@@ -238,7 +437,89 @@ async function run(bookId: string, provider: types.Provider): Promise<void> {
   }
 }
 
-function sourcesText(sources: schema.Source[], only?: string[]): string {
+/** The agent's name as readers know it. */
+export function agentLabel(book: schema.Book): string {
+  return book.session ? sessions.AGENT_LABEL[book.session.agent] : "the coding agent";
+}
+
+/** Source ids a reply may cite: the book's, plus every step of its session. */
+export function citable(book: schema.Book, extra: string[] = []): Set<string> {
+  const ids = new Set([...book.sources.map((s) => s.id), ...extra]);
+  if (book.session) for (const id of sessionBook.stepIds(sessionBook.load(book)?.steps ?? book.session.steps)) ids.add(id);
+  return ids;
+}
+
+/** Adds the session steps these blocks cite to the book's sources. */
+export function keepCitedSteps(b: schema.Book, written: schema.Block[]): void {
+  if (!b.session) return;
+  const parsed = sessionBook.load(b);
+  if (parsed) sessionBook.addCited(b, written, parsed.stepsList);
+}
+
+/** The session transcript for a prompt, or a note when the log is gone. */
+export function transcript(book: schema.Book, budget: number): string {
+  const parsed = sessionBook.load(book);
+  if (!parsed) return "(The session log is no longer on this computer; use the cited steps below.)";
+  return sessions.renderTranscript(parsed.stepsList, budget);
+}
+
+/**
+ * Makes the book's lead: one diagram with a short explanation, from a question,
+ * pasted text, a repository or a coding-agent session.
+ */
+async function sketch(book: schema.Book, provider: types.Provider, signal: AbortSignal): Promise<schema.Book> {
+  const onActivity = (t: string) => log(book.id, t);
+  let prompt: string;
+  if (book.mode === "session") {
+    onActivity(`Reading the ${agentLabel(book)} session (${book.session!.steps} steps)`);
+    prompt = prompts.sessionSketchPrompt({
+      request: book.prompt,
+      agent: agentLabel(book),
+      title: book.session!.title,
+      transcript: transcript(book, sessions.TRANSCRIPT_CHARS),
+      filesWritten: book.session!.filesWritten,
+      hasCode: Boolean(book.repo),
+      level: book.level,
+      knows: book.knows,
+      language: book.language,
+    });
+  } else if (book.mode === "repo") {
+    onActivity("Scanning the repository, its history and agent sessions");
+    const ctx = repoContext.scan(book.repo!.root);
+    prompt = prompts.repoSketchPrompt({ request: book.prompt, repoName: ctx.name, context: repoContext.render(ctx), level: book.level, knows: book.knows, language: book.language });
+  } else {
+    prompt = prompts.flowPrompt({ request: book.prompt || "the material below", material: book.material, level: book.level, knows: book.knows, language: book.language, web: book.web });
+  }
+  onActivity(book.mode === "session" ? "Finding the key moves" : book.mode === "repo" ? "Reading the code" : book.web ? "Checking the facts" : "Drawing the diagram");
+  const { value, costUsd } = await callJson<{ reply: z.infer<typeof LeadReply>; scene: schema.Scene }>({
+    provider,
+    prompt,
+    tools: { web: book.web, repoRoot: book.repo?.root },
+    signal,
+    onActivity,
+    check: (raw) => {
+      const reply = LeadReply.safeParse(raw);
+      if (!reply.success) return { fatal: ['reply must be {"title","intro","sources","scene"}'] };
+      const checked = blocks.checkScene(reply.data.scene, citable(book, reply.data.sources.map((s) => s.id)), book.repo?.root);
+      return { value: checked.scene ? { reply: reply.data, scene: checked.scene } : undefined, fatal: checked.fatal };
+    },
+  });
+  return store.update(book.id, (b) => {
+    const have = new Set(b.sources.map((s) => s.id));
+    for (const s of value.reply.sources) {
+      if (have.has(s.id) || /^e\d+$/.test(s.id)) continue;
+      have.add(s.id);
+      b.sources.push({ id: s.id, title: s.title, url: s.url ?? undefined, publisher: s.publisher ?? undefined, excerpt: s.excerpt ?? undefined, kind: b.mode === "repo" ? "code" : "web" });
+    }
+    const lead = leadChapter(value.reply.intro, value.scene);
+    keepCitedSteps(b, lead.blocks);
+    b.title = value.reply.title;
+    b.chapters = [lead, ...body(b)];
+    b.costUsd += costUsd;
+  });
+}
+
+export function sourcesText(sources: schema.Source[], only?: string[]): string {
   const pick = only?.length ? sources.filter((s) => only.includes(s.id)) : sources;
   const list = pick.length ? pick : sources;
   return list
@@ -254,7 +535,21 @@ function sourceKind(kind: string | null | undefined, fallback: schema.Source["ki
 async function research(book: schema.Book, provider: types.Provider, signal: AbortSignal): Promise<schema.Book> {
   const onActivity = (t: string) => log(book.id, t);
   let prompt: string;
-  if (book.mode === "repo") {
+  if (book.mode === "session") {
+    onActivity(`Reading the ${agentLabel(book)} session (${book.session!.steps} steps)`);
+    prompt = prompts.sessionResearchPrompt({
+      request: book.prompt,
+      agent: agentLabel(book),
+      title: book.session!.title,
+      transcript: transcript(book, sessions.TRANSCRIPT_CHARS),
+      filesWritten: book.session!.filesWritten,
+      hasCode: Boolean(book.repo),
+      level: book.level,
+      knows: book.knows,
+      language: book.language,
+      length: book.length,
+    });
+  } else if (book.mode === "repo") {
     onActivity("Scanning the repository, its history and agent sessions");
     const ctx = repoContext.scan(book.repo!.root);
     if (ctx.sessions.length) onActivity(`Found ${ctx.sessions.length} coding-agent session(s) in this repo`);
@@ -268,9 +563,11 @@ async function research(book: schema.Book, provider: types.Provider, signal: Abo
       length: book.length,
     });
   } else {
+    const lead = leadOf(book);
+    const scene = lead?.blocks.find((x) => x.type === "scene");
     prompt = prompts.topicResearchPrompt({
-      request: book.prompt || "the material below",
-      userText: book.material,
+      request: book.mode === "diagram" ? `${book.prompt || book.title} (the process in this diagram)` : book.prompt || "the material below",
+      userText: book.mode === "diagram" && scene ? blockText(scene) : book.material,
       level: book.level,
       knows: book.knows,
       language: book.language,
@@ -278,7 +575,9 @@ async function research(book: schema.Book, provider: types.Provider, signal: Abo
       web: book.web,
     });
   }
-  onActivity(book.mode === "repo" ? "Reading the code" : book.web ? "Researching sources" : "Planning the book");
+  const lead = leadOf(book);
+  if (lead) prompt += prompts.growContext({ lead: lead.blocks.map((x) => blockText(x)).join("\n\n"), sources: sourcesText(book.sources.filter((x) => !/^e\d+$/.test(x.id))) });
+  onActivity(book.mode === "session" ? "Planning the walkthrough" : book.mode === "repo" ? "Reading the code" : book.web ? "Researching sources" : "Planning the book");
   const { value: plan, costUsd } = await callJson<Plan>({
     provider,
     prompt,
@@ -295,10 +594,11 @@ async function research(book: schema.Book, provider: types.Provider, signal: Abo
 
 /** Copies a research plan onto a book: title, unique sources, glossary and pending chapters. */
 export function applyPlan(b: schema.Book, plan: Plan, costUsd: number): schema.Book {
-  const fallbackKind: schema.Source["kind"] = b.mode === "repo" ? "code" : "web";
+  const fallbackKind: schema.Source["kind"] = b.mode === "repo" ? "code" : b.mode === "session" ? "session" : "web";
   const seen = new Set(b.sources.map((s) => s.id));
   for (const s of plan.sources) {
-    if (seen.has(s.id)) continue;
+    // Session steps become sources from the log itself when cited, not from the model's summary.
+    if (seen.has(s.id) || (b.session && /^e\d+$/.test(s.id))) continue;
     seen.add(s.id);
     b.sources.push({
       id: s.id,
@@ -312,7 +612,8 @@ export function applyPlan(b: schema.Book, plan: Plan, costUsd: number): schema.B
   b.title = plan.title;
   b.subtitle = plan.subtitle;
   b.glossary = plan.glossary;
-  b.chapters = plan.chapters.map((c) => ({
+  // The lead diagram stays first; planned chapters follow it.
+  b.chapters = [...b.chapters.filter((c) => c.kind === "lead"), ...plan.chapters.map((c) => ({
     id: blocks.newId("ch"),
     title: c.title,
     goal: c.goal,
@@ -326,18 +627,19 @@ export function applyPlan(b: schema.Book, plan: Plan, costUsd: number): schema.B
     ]
       .filter(Boolean)
       .join("\n"),
-    status: "pending",
+    status: "pending" as const,
     blocks: [],
-  }));
+  }))];
   b.status = "writing";
   b.costUsd += costUsd;
-  b.progress.push({ at: now(), text: `Planned ${b.chapters.length} chapters from ${b.sources.length} sources` });
+  const planned = b.chapters.filter((c) => c.kind !== "lead").length;
+  b.progress.push({ at: now(), text: b.session ? `Planned ${planned} chapters` : `Planned ${planned} chapters from ${b.sources.length} sources` });
   return b;
 }
 
 async function writeChapters(book: schema.Book, provider: types.Provider, signal: AbortSignal): Promise<void> {
-  const todo = book.chapters.filter((c) => c.status !== "done");
-  const outline = book.chapters.map((c, i) => `${i + 1}. ${c.title}: ${c.goal ?? ""}`).join("\n");
+  const todo = body(book).filter((c) => c.status !== "done");
+  const outline = body(book).map((c, i) => `${i + 1}. ${c.title}: ${c.goal ?? ""}`).join("\n");
   let next = 0;
   const worker = async (): Promise<void> => {
     while (next < todo.length && !signal.aborted) {
@@ -355,7 +657,7 @@ async function writeChapter(
   provider: types.Provider,
   signal: AbortSignal,
 ): Promise<void> {
-  const index = book.chapters.findIndex((c) => c.id === chapter.id);
+  const index = body(book).findIndex((c) => c.id === chapter.id);
   const setChapter = (change: (c: schema.Chapter) => void) =>
     store.update(book.id, (b) => {
       const c = b.chapters.find((x) => x.id === chapter.id);
@@ -366,23 +668,26 @@ async function writeChapter(
     c.error = undefined;
   });
   log(book.id, `Writing chapter ${index + 1}: ${chapter.title}`);
-  const ctx: blocks.BlockContext = { sourceIds: new Set(book.sources.map((s) => s.id)), repoRoot: book.repo?.root };
+  const ctx: blocks.BlockContext = { sourceIds: citable(book), repoRoot: book.repo?.root };
   const mainSources = /Main sources: (.*)/.exec(chapter.plan ?? "")?.[1]?.split(/,\s*/);
   try {
-    const material = book.material ? `\n\nTHE READER'S TEXT [u1]:\n${book.material}` : "";
+    const material = book.session
+      ? `\n\nSESSION TRANSCRIPT:\n${transcript(book, CHAPTER_TRANSCRIPT_CHARS)}`
+      : book.material ? `\n\nTHE READER'S TEXT [u1]:\n${book.material}` : "";
     const { value, costUsd } = await callJson<{ summary: string; blocks: schema.Block[] }>({
       provider,
       prompt: prompts.chapterPrompt({
         bookTitle: book.title,
         plan: outline,
         chapterIndex: index,
-        chapterCount: book.chapters.length,
+        chapterCount: body(book).length,
         chapter: chapter.plan ?? chapter.title,
-        sources: sourcesText(book.sources, mainSources) + material,
+        sources: (book.session ? sourcesText(book.sources.filter((x) => !/^e\d+$/.test(x.id))) : sourcesText(book.sources, mainSources)) + material,
         level: book.level,
         knows: book.knows,
         language: book.language,
-        repo: book.mode === "repo",
+        repo: Boolean(book.repo),
+        session: book.session ? agentLabel(book) : undefined,
       }),
       tools: { repoRoot: book.repo?.root },
       signal,
@@ -403,6 +708,7 @@ async function writeChapter(
         c.summary = value.summary;
         c.blocks = value.blocks;
       }
+      keepCitedSteps(b, value.blocks);
       b.costUsd += costUsd;
     });
     log(book.id, `Chapter ${index + 1} done`);
@@ -558,14 +864,17 @@ async function answer(
 ): Promise<void> {
   const block = chapter.blocks.find((b) => b.id === input.anchor.blockId);
   const context = block ? blockText(block, input.anchor.stepId) : `Chapter summary: ${chapter.summary ?? chapter.goal ?? chapter.title}`;
-  const history = threadChain(book, input.parentId ?? null)
+  const earlier = threadChain(book, input.parentId ?? null)
     .map((t) => `Q: ${t.question}\nA: ${t.answer.map((b) => blockText(b)).join("\n").slice(0, THREAD_ANSWER_CHARS)}`)
     .join("\n\n");
-  const ctx: blocks.BlockContext = { sourceIds: new Set(book.sources.map((s) => s.id)), repoRoot: book.repo?.root };
+  const ctx: blocks.BlockContext = { sourceIds: citable(book), repoRoot: book.repo?.root };
   const setThread = (change: (t: schema.Thread) => void, cost = 0) =>
     store.update(book.id, (b) => {
       const t = b.threads.find((x) => x.id === threadId);
-      if (t) change(t);
+      if (t) {
+        change(t);
+        keepCitedSteps(b, t.answer);
+      }
       b.costUsd += cost;
     });
   try {
@@ -576,14 +885,16 @@ async function answer(
         chapterTitle: chapter.title,
         context,
         quote: input.anchor.quote,
-        history,
+        history: earlier,
         question: input.question,
         action: input.action,
-        sources: sourcesText(book.sources),
+        sources: sourcesText(book.sources) + (book.session ? `\n\nSESSION TRANSCRIPT:\n${transcript(book, ASK_TRANSCRIPT_CHARS)}` : ""),
         level: book.level,
         knows: book.knows,
         language: prompts.detectLanguage(input.question) ?? book.language,
-        repo: book.mode === "repo",
+        repo: Boolean(book.repo),
+        session: book.session ? agentLabel(book) : undefined,
+        reader: history.readerContext(book, chapter.id),
       }),
       tools: { web: book.web && input.action === "deeper", repoRoot: book.repo?.root },
       check: (raw) => {
@@ -620,6 +931,7 @@ export function mergeThread(bookId: string, threadId: string): schema.Book {
     if (t.mergedAt) throw new Error("This answer is already in the book.");
     const chapter = b.chapters.find((c) => c.id === t.anchor.chapterId);
     if (!chapter) throw new Error("That chapter no longer exists.");
+    history.snapshot(b, chapter.id, `Added your question: ${t.question.length > 60 ? `${t.question.slice(0, 57)}…` : t.question}`);
     const at = chapter.blocks.findIndex((x) => x.id === t.anchor.blockId);
     const inserted: schema.Block[] = [
       { id: blocks.newId("callout"), type: "callout", tone: "tip", title: t.question, md: "_Added from your question._" },
@@ -627,5 +939,157 @@ export function mergeThread(bookId: string, threadId: string): schema.Book {
     ];
     chapter.blocks.splice(at >= 0 ? at + 1 : chapter.blocks.length, 0, ...inserted);
     t.mergedAt = now();
+  });
+}
+
+function leadScene(book: schema.Book): { lead: schema.Chapter; block: Extract<schema.Block, { type: "scene" }> } {
+  const lead = leadOf(book);
+  const block = lead?.blocks.find((x): x is Extract<schema.Block, { type: "scene" }> => x.type === "scene");
+  if (!lead || !block) throw new Error("This book has no diagram yet.");
+  return { lead, block };
+}
+
+/**
+ * Changes the lead diagram in the background. The old diagram stays playable
+ * while the model works and when it fails (the reason goes on the lead).
+ */
+async function changeLead(
+  bookId: string,
+  providerId: string | undefined,
+  label: string,
+  work: (book: schema.Book, provider: types.Provider, signal: AbortSignal, onActivity: (t: string) => void) => Promise<(b: schema.Book) => void>,
+): Promise<schema.Book> {
+  if (running.has(bookId)) throw new Error("This book is busy. Try again when it finishes.");
+  const book = store.get(bookId);
+  if (!book) throw new Error(`no book "${bookId}"`);
+  leadScene(book);
+  const provider = await providers.pick(providerId || book.provider || undefined);
+  const controller = new AbortController();
+  running.set(bookId, controller);
+  const started = store.update(bookId, (b) => {
+    const lead = leadOf(b)!;
+    lead.status = "writing";
+    lead.error = undefined;
+    if (!b.provider) b.provider = provider.id;
+    b.progress.push({ at: now(), text: label });
+  });
+  void (async () => {
+    try {
+      const apply = await work(store.get(bookId)!, provider, controller.signal, (t) => log(bookId, t));
+      store.update(bookId, (b) => {
+        history.snapshot(b, leadOf(b)!.id, label);
+        apply(b);
+        history.refreshHashes(b, leadOf(b)!);
+        leadOf(b)!.status = "done";
+        b.progress.push({ at: now(), text: "Diagram updated" });
+      });
+    } catch (e) {
+      const message = controller.signal.aborted ? "Stopped." : (e as Error).message;
+      store.update(bookId, (b) => {
+        const lead = leadOf(b);
+        if (lead) {
+          lead.status = "done";
+          lead.error = message;
+        }
+        b.progress.push({ at: now(), text: `Failed: ${message}` });
+      });
+    } finally {
+      running.delete(bookId);
+    }
+  })();
+  return started;
+}
+
+/** Sets the lead's intro paragraph, adding one when there was none. */
+function setIntro(lead: schema.Chapter, md: string): void {
+  if (!md.trim()) return;
+  const intro = lead.blocks.find((x) => x.type === "markdown");
+  if (intro && intro.type === "markdown") intro.md = md.trim();
+  else lead.blocks.unshift({ id: blocks.newId("md"), type: "markdown", md: md.trim() });
+}
+
+/**
+ * Asks a model to write teaching narration for an imported diagram, keeping its structure.
+ *
+ * @throws Error when the book has no diagram, is busy, or no provider is available.
+ */
+export function narrateLead(bookId: string, opts: { provider?: string } = {}): Promise<schema.Book> {
+  return changeLead(bookId, opts.provider, "Writing the narration", async (book, provider, signal, onActivity) => {
+    const { block } = leadScene(book);
+    const scene = block.scene;
+    const stepIds = new Set([...scene.steps, ...(scene.branches ?? []).flatMap((b) => b.steps)].map((s) => s.id));
+    const { value, costUsd } = await callJson({
+      provider,
+      prompt: prompts.narratePrompt({ scene: JSON.stringify(scene), context: book.origin ? ORIGIN_CONTEXT[book.origin] : "", level: book.level, language: book.language }),
+      signal,
+      onActivity,
+      check: (raw) => {
+        const r = NarrateReply.safeParse(raw);
+        if (!r.success) return { fatal: ['reply must be {"title","intro","actors","steps"}'] };
+        const missing = [...stepIds].filter((s) => !r.data.steps.some((x) => x.id === s));
+        return { value: r.data, fatal: missing.length > stepIds.size / 2 ? [`narration is missing for steps: ${missing.join(", ")}`] : [] };
+      },
+    });
+    return (b) => {
+      const { lead, block: current } = leadScene(b);
+      const byId = new Map(value.steps.map((s) => [s.id, s]));
+      const actorIds = new Set(current.scene.actors.map((a) => a.id));
+      const apply = (s: schema.Step): schema.Step => {
+        const n = byId.get(s.id);
+        if (!n) return s;
+        return {
+          ...s,
+          narration: n.narration,
+          payload: s.payload ?? (n.payload ? n.payload.slice(0, schema.MAX_PAYLOAD_CHARS) : undefined),
+          state: n.state?.filter((c) => actorIds.has(c.actor)) ?? s.state,
+        };
+      };
+      current.scene = {
+        ...current.scene,
+        title: value.title || current.scene.title,
+        actors: current.scene.actors.map((a) => ({ ...a, note: value.actors.find((x) => x.id === a.id)?.note ?? a.note })),
+        steps: current.scene.steps.map(apply),
+        branches: current.scene.branches?.map((br) => ({ ...br, steps: br.steps.map(apply) })),
+      };
+      if (value.title) {
+        b.title = value.title;
+        lead.title = value.title;
+      }
+      setIntro(lead, value.intro);
+      b.costUsd += costUsd;
+    };
+  });
+}
+
+/**
+ * Changes the lead diagram by an instruction ("add a cache-miss branch").
+ *
+ * @throws Error on an empty instruction, a book with no diagram, or a busy book.
+ */
+export function editLead(bookId: string, instruction: string, opts: { provider?: string } = {}): Promise<schema.Book> {
+  const text = instruction.trim();
+  if (!text) return Promise.reject(new Error("Say what to change."));
+  return changeLead(bookId, opts.provider, `Changing: ${text}`, async (book, provider, signal, onActivity) => {
+    const { block } = leadScene(book);
+    const { value, costUsd } = await callJson({
+      provider,
+      prompt: prompts.editScenePrompt({ scene: JSON.stringify(block.scene), instruction: text, language: book.language }),
+      signal,
+      onActivity,
+      check: (raw) => {
+        const r = z.object({ title: z.string().optional(), intro: z.string().optional(), scene: z.unknown() }).safeParse(raw);
+        if (!r.success) return { fatal: ['reply must be {"title","intro","scene"}'] };
+        const checked = blocks.checkScene(r.data.scene, citable(book), book.repo?.root);
+        return { value: checked.scene ? { ...r.data, scene: checked.scene } : undefined, fatal: checked.fatal };
+      },
+    });
+    return (b) => {
+      const { lead, block: current } = leadScene(b);
+      current.scene = value.scene;
+      lead.title = value.scene.title;
+      if (value.intro) setIntro(lead, value.intro);
+      keepCitedSteps(b, lead.blocks);
+      b.costUsd += costUsd;
+    };
   });
 }

@@ -49,11 +49,7 @@ function log(id: string, text: string): void {
 }
 
 /** Checks one raw scene the way chapter scenes are checked. */
-export function checkScene(raw: unknown, sourceIds: Set<string>): { scene?: schema.Scene; fatal: string[] } {
-  const n = blocks.normalizeBlocks([{ type: "scene", scene: raw }], { sourceIds });
-  const block = n.blocks[0];
-  return { scene: block?.type === "scene" ? block.scene : undefined, fatal: n.fatal };
-}
+export const checkScene = blocks.checkScene;
 
 function blank(origin: schema.FlowOrigin, prompt: string, extra: Partial<schema.Flow> = {}): schema.Flow {
   return {
