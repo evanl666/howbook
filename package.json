@@ -1,7 +1,7 @@
 {
   "name": "howbook",
-  "version": "0.1.0",
-  "description": "Understand how anything works: books with animated, step-through diagrams, from a topic, your notes, or a code repository. Ask follow-ups, keep notes.",
+  "version": "0.2.0",
+  "description": "See how your coding agent built it: a diagram that plays step by step, then a book you can question line by line. Also for questions, repos and articles.",
   "scripts": {
     "dev": "HOWBOOK_PORT=4478 tsx watch src/cli.ts serve --no-open --port 4478 & vite",
     "dev:server": "tsx watch src/cli.ts serve --no-open --port 4478",
@@ -13,28 +13,23 @@
     "prepare": "npm run build"
   },
   "keywords": [
+    "claude-code",
+    "codex",
+    "copilot",
+    "coding-agent",
+    "agent-skills",
     "learning",
     "diagram",
-    "animation",
+    "walkthrough",
     "explainer",
     "ai",
-    "agents",
-    "claude",
-    "codex",
-    "mermaid",
-    "opentelemetry"
+    "mermaid"
   ],
   "author": "evanl666",
   "license": "MIT",
   "dependencies": {
     "@hono/node-server": "^2.1.11",
-    "gifenc": "^1.0.3",
-    "highlight.js": "^11.12.0",
     "hono": "^4.13.23",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "react-markdown": "^10.1.0",
-    "remark-gfm": "^4.0.1",
     "unpdf": "^2.2.3",
     "zod": "^4.6.7"
   },
@@ -43,6 +38,12 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
+    "gifenc": "^1.0.3",
+    "highlight.js": "^11.12.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
     "tsup": "^9.0.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
@@ -55,7 +56,8 @@
     "howbook": "dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "plugin/skills"
   ],
   "engines": {
     "node": ">=20"
@@ -63,5 +65,9 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/evanl666/howbook"
+  },
+  "homepage": "https://github.com/evanl666/howbook#readme",
+  "bugs": {
+    "url": "https://github.com/evanl666/howbook/issues"
   }
 }

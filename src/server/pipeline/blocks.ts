@@ -46,13 +46,17 @@ function coerceRefs(refs: unknown): unknown {
       if (typeof r === "string") return { type: "source", sourceId: r };
       if (!isRecord(r)) return undefined;
       if (r.type === undefined && typeof r.sourceId === "string") return { type: "source", sourceId: r.sourceId };
-      if ((r.type === undefined || r.type === "code") && typeof r.file === "string") {
-        const start = Number(r.startLine ?? r.line ?? 1);
-        return { type: "code", file: r.file, startLine: start, endLine: Number(r.endLine ?? start) };
+      const file = r.file ?? r.path ?? r.filename;
+      if ((r.type === undefined || r.type === "code") && typeof file === "string") {
+        // Models also write "lines": "10-24" or "line": 12.
+        const span = typeof r.lines === "string" ? /^(\d+)(?:\s*[-–]\s*(\d+))?$/.exec(r.lines.trim()) : null;
+        const start = Number(r.startLine ?? r.line ?? span?.[1] ?? 1);
+        return { type: "code", file, startLine: start, endLine: Number(r.endLine ?? span?.[2] ?? start) };
       }
       return r;
     })
-    .filter(Boolean);
+    // A ref is only a pointer: drop one that is malformed rather than reject the whole diagram for it.
+    .filter((r) => schema.Ref.safeParse(r).success);
 }
 
 function coerceStep(s: unknown, i: number): unknown {

@@ -1,4 +1,7 @@
+import * as fs from "node:fs";
 import * as tsup from "tsup";
+
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8")) as { version: string };
 
 export default tsup.defineConfig({
   entry: { cli: "src/cli.ts" },
@@ -10,4 +13,5 @@ export default tsup.defineConfig({
   splitting: false,
   sourcemap: false,
   banner: { js: "" },
+  define: { __HOWBOOK_VERSION__: JSON.stringify(pkg.version) },
 });

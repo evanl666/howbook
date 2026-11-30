@@ -1,0 +1,10 @@
+{
+  "name": "howbook",
+  "version": "0.2.0",
+  "description": "/howbook: see how your coding agent built it. A diagram that plays step by step, then a book you can question, every claim linked to the session step or code line.",
+  "author": { "name": "evanl666", "url": "https://github.com/evanl666" },
+  "homepage": "https://github.com/evanl666/howbook",
+  "repository": "https://github.com/evanl666/howbook",
+  "license": "MIT",
+  "keywords": ["learning", "walkthrough", "diagram", "session", "explain"]
+}

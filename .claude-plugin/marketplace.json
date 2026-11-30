@@ -1,0 +1,14 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "howbook",
+  "description": "HowBook: see how your coding agent built it.",
+  "owner": { "name": "evanl666", "url": "https://github.com/evanl666" },
+  "plugins": [
+    {
+      "name": "howbook",
+      "description": "/howbook turns this session into a diagram that plays step by step and a book you can question.",
+      "category": "learning",
+      "source": "./plugin"
+    }
+  ]
+}
