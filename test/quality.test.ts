@@ -280,6 +280,14 @@ describe("second-round chapter fixes", () => {
     expect(generate.dropTitleHeading([], "Anything")).toEqual([]);
   });
 
+  it("sends back a chapter that keeps talking about its own sourcing, but allows a couple", () => {
+    const scene = { id: "sc", type: "scene", scene: { id: "x", title: "t", layout: "sequence", actors: [], steps: [] } } as unknown as schema.Block;
+    const hedgy = md("These values are illustrative. The call graph is inferred. 依据代码推断 the order. Output is not measured.");
+    expect(generate.chapterProblems([scene, hedgy], {}).join()).toContain("sourcing");
+    expect(generate.chapterProblems([scene, md("The values are illustrative. Type inference picks the type.")], {})).toEqual([]);
+    expect(generate.chapterProblems([scene], {})).toEqual([]);
+  });
+
   it("flags text a provider masked as a secret", () => {
     const scene = { id: "sc", type: "scene", scene: { id: "x", title: "t", layout: "sequence", actors: [], steps: [] } } as unknown as schema.Block;
     expect(generate.chapterProblems([scene, md("Send the header ****** to the gateway.")], {}).join()).toContain("masked");

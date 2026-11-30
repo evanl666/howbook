@@ -1208,6 +1208,15 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
   }
 }
 
+/**
+ * Sentences about the book's own sourcing rather than its subject ("illustrative", "not measured",
+ * "按代码推断"). The words alone can be the subject (type inference), so only phrasings that
+ * describe the writer's method count.
+ */
+const META_TALK = /\b(?:illustrative|for illustration|not (?:a )?measured|reconstructed from|(?:is|are|was|were) inferred|cannot (?:be )?claim(?:ed)?|does not claim)\b|(?:依据|根据|按).{0,12}推断|(?:标记为|属于|是)推断|示意值|演示值|并非实测|不能(?:宣称|声称)|不代表实测/gi;
+/** A chapter may say a couple of these where they matter; more is the hedging the reader tires of. */
+const META_TALK_ALLOWED = 2;
+
 /** Six or more asterisks in a row: what a provider leaves where it masked a secret-looking phrase mid-sentence. */
 const MASKED_TEXT = /.{0,30}\*{6,}.{0,30}/;
 
@@ -1261,6 +1270,8 @@ export function chapterProblems(written: schema.Block[], book: Pick<schema.Book,
   if (book.asks?.code && !written.some((b) => b.type === "code")) out.push("the reader asked for code: add at least one code block with real, runnable code");
   const prose = written.map((b) => (b.type === "markdown" ? b.md : b.type === "callout" ? b.md : b.type === "scene" ? (b.scene?.steps ?? []).map((st) => st.narration).join("\n") : ""));
   const masked = prose.join("\n").match(MASKED_TEXT);
+  const meta = prose.join("\n").match(META_TALK) ?? [];
+  if (meta.length > META_TALK_ALLOWED) out.push(`remove the sentences about your own sourcing or method (${[...new Set(meta.map((m) => m.toLowerCase()))].slice(0, 4).map((m) => `"${m}"`).join(", ")}): state the facts; put "probably" inside a sentence whose claim is uncertain`);
   if (masked) out.push(`text was cut where it reads "${masked[0].trim()}" (a credential-like phrase was masked): rephrase that sentence without a token, password or auth header value (write $API_TOKEN)`);
   if (book.broad) {
     const sections = written.filter((b) => b.type === "markdown").reduce((n, b) => n + (b.md.match(/^###\s/gm)?.length ?? 0), 0);
