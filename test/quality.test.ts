@@ -280,6 +280,25 @@ describe("second-round chapter fixes", () => {
     expect(generate.dropTitleHeading([], "Anything")).toEqual([]);
   });
 
+  it("tracks the files a guide built and catches a 'final' copy that drifted", () => {
+    const code = (caption: string, text: string) => ({ id: "c", type: "code", lang: "", code: text, caption }) as schema.Block;
+    expect(generate.filePath(code("保存为 /opt/app/server.js；完整应用。", "x"))).toBe("/opt/app/server.js");
+    expect(generate.filePath(code("app/Dockerfile", "x"))).toBe("app/Dockerfile");
+    expect(generate.filePath(code("在服务器运行；输出应包含 Client。", "x"))).toBeUndefined();
+    const chapter = (status: string, ...b: schema.Block[]) => ({ id: "c", title: "t", status, blocks: b }) as unknown as schema.Chapter;
+    const files = generate.builtFiles([chapter("done", code("compose.yaml: first", "a: 1")), chapter("done", code("compose.yaml: adds nginx", "a: 2")), chapter("writing", code("x.conf: draft", "z"))]);
+    expect([...files.keys()]).toEqual(["compose.yaml"]);
+    expect(files.get("compose.yaml")).toMatchObject({ code: "a: 2", chapter: 1 });
+    expect(generate.builtFilesText(files)).toContain("compose.yaml (as of step 2)");
+    expect(generate.builtFilesText(new Map())).toBe("");
+    expect(generate.fileDrift([code("compose.yaml：最终版本", "a: 3")], files).join()).toContain("compose.yaml");
+    expect(generate.fileDrift([code("compose.yaml: adds TLS", "a: 3"), code("compose.yaml: final", "a: 3")], files)).toEqual([]);
+    expect(generate.fileDrift([code("compose.yaml: final", "a: 2  ")], files)).toEqual([]);
+    expect(generate.fileDrift([], files)).toEqual([]);
+    const finalSection = { id: "m", type: "markdown", md: "### 最终文件" } as schema.Block;
+    expect(generate.fileDrift([finalSection, code("compose.yaml", "a: 9")], files)).toHaveLength(1);
+  });
+
   it("sends back a chapter that keeps talking about its own sourcing, but allows a couple", () => {
     const scene = { id: "sc", type: "scene", scene: { id: "x", title: "t", layout: "sequence", actors: [], steps: [] } } as unknown as schema.Block;
     const hedgy = md("These values are illustrative. The call graph is inferred. 依据代码推断 the order. Output is not measured.");

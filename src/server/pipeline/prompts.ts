@@ -267,6 +267,8 @@ export function chapterPrompt(args: {
   lead?: string;
   /** The book teaches material the reader gave (a paper, an article, notes). */
   material?: boolean;
+  /** For a guide: the files the earlier steps built, as the reader has them now. */
+  files?: string;
 }): string {
   return `You are writing chapter ${args.chapterIndex + 1} of ${args.chapterCount} of the book "${args.bookTitle}".
 ${readerLine(args.level, args.knows, args.language, args.asks)}
@@ -274,7 +276,7 @@ ${readerLine(args.level, args.knows, args.language, args.asks)}
 The whole book plan (for context; write ONLY your chapter). Other chapters own the points and examples listed under them: do not re-tell those, refer back in one line at most.
 ${args.plan}
 ${args.bible?.trim() ? `\nTHE BOOK'S FIXED FACTS. Use them exactly (names, values, versions, decisions); extend them when you need something new, never contradict them:\n${args.bible.trim()}\n` : ""}
-${args.lead?.trim() ? `THE OPENING DIAGRAM the reader has already watched. Do not walk through it again; continue its story, and when you refer to it, describe it exactly as it is:\n${args.lead.trim()}\n\n` : ""}YOUR CHAPTER:
+${args.lead?.trim() ? `THE OPENING DIAGRAM the reader has already watched. Do not walk through it again; continue its story, and when you refer to it, describe it exactly as it is:\n${args.lead.trim()}\n\n` : ""}${args.files?.trim() ? `THE FILES THE EARLIER STEPS BUILT, exactly as the reader has them now. Keep to them: the same names, ports, paths and code. To change one, show its complete new version made from this text with only your change, and say what changed. A "final files" listing copies them character for character.\n${args.files.trim()}\n\n` : ""}YOUR CHAPTER:
 ${args.chapter}
 
 SOURCES you may cite (cite as [s1] in markdown, and in scene step refs):
@@ -302,7 +304,9 @@ ${guide ? `- It is step ${index + 1} of a guide followed in order: open with one
 - Start from exactly what the earlier steps left (the same names, paths, ports and versions). When you change a file an earlier step wrote, show its complete new version, keeping everything the earlier steps put in it. Code in one language and module system throughout.
 - Only what this step needs to reach its goal; leave optional extras out. Explain the inner workings only as far as the reader needs them to do the step and to fix it when it fails, in a sentence or two; the step is mostly what to do, what they should see, and how to fix the common failures.
 - Start from where a real reader starts: a fresh machine (install what it lacks, with the official commands) and their own real project (for an app: its package manifest, lockfile and dependencies, installed the way production does it), not a toy that skips them.
+- Caption every file you show with its path first ("app/server.js: the whole app"), so later steps can keep to it.
 - A "final files" section repeats the files exactly as the steps built them; it never rewrites or changes them.
+- Explain a concept once, where the reader first needs it; later steps point back to it in a clause.
 - No failure drills (breaking something on purpose to watch it fail). Give the common failures as a short table: what you see, why, the fix.
 - Commands the reader types into their own shell never use \`set -e\`, \`set -u\` or \`exit\` (one failure would close their session); put such lines in a script file and run that.
 - When the reader named a kind of platform rather than a product ("a cloud server", "a database"), use one for the example values and give the equivalent steps or names for the others the reader likely uses (for a Chinese reader: Alibaba Cloud and Tencent Cloud as well as AWS), briefly.` : "- End with a short checklist of the decisions the reader must make, as a markdown list."}${material ? "\n- The book teaches the reader's material. Real products, operations and tooling appear only as short illustrations of its ideas, never as sections of their own; the material's own ideas, arguments and evidence fill the chapter." : ""}

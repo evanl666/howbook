@@ -1126,13 +1126,15 @@ async function writeChapters(bookId: string, provider: types.Provider, signal: A
   const worker = async (): Promise<void> => {
     for (let c = next(); c && !signal.aborted; c = next()) await writeChapter(store.get(bookId)!, c, provider, signal);
   };
-  await Promise.all(Array.from({ length: CHAPTER_CONCURRENCY }, worker));
+  // A guide's steps change the files the earlier steps wrote, so each step waits for the one before.
+  const lanes = store.get(bookId)?.guide ? 1 : CHAPTER_CONCURRENCY;
+  await Promise.all(Array.from({ length: lanes }, worker));
   for (let pass = 0; pass < CHAPTER_RETRY_PASSES && !signal.aborted; pass++) {
     const failed = body(store.get(bookId)!).filter((c) => c.status === "error" && !LASTING_FAILURE.test(c.error ?? ""));
     if (!failed.length) return;
     log(bookId, `Trying ${failed.length} failed chapter${failed.length === 1 ? "" : "s"} again`);
     for (const c of failed) claimed.delete(c.id);
-    await Promise.all(Array.from({ length: CHAPTER_CONCURRENCY }, worker));
+    await Promise.all(Array.from({ length: lanes }, worker));
   }
 }
 
@@ -1151,6 +1153,7 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
   log(book.id, `Writing chapter ${index + 1}: ${chapter.title}`);
   const ctx: blocks.BlockContext = { sourceIds: citable(book), repoRoot: book.repo?.root };
   const mainSources = /Main sources: (.*)/.exec(chapter.plan ?? "")?.[1]?.split(/,\s*/);
+  const files = book.guide ? builtFiles(body(store.get(book.id) ?? book).slice(0, index)) : new Map<string, BuiltFile>();
   try {
     const material = book.session
       ? `\n\nSESSION TRANSCRIPT:\n${transcript(book, CHAPTER_TRANSCRIPT_CHARS, [...(chapter.plan ?? "").matchAll(/\be(\d{1,6})\b/g)].map((m) => Number(m[1])), `${chapter.title}\n${chapter.plan ?? ""}`)}`
@@ -1175,6 +1178,7 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
         asks: book.asks,
         lead: leadText(store.get(book.id) ?? book),
         material: Boolean(book.material),
+        files: builtFilesText(files),
       }),
       tools: { repoRoot: book.repo?.root },
       signal,
@@ -1184,7 +1188,7 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
         if (!reply.success) return { fatal: [blocks.shapeProblem('{"summary": "...", "blocks": [...], "sources": [...]}', reply.error)] };
         const added = reply.data.sources.filter((x) => /^n\d+$/.test(x.id));
         const n = blocks.normalizeBlocks(reply.data.blocks, { ...ctx, sourceIds: new Set([...ctx.sourceIds, ...added.map((x) => x.id)]) });
-        const fatal = [...n.fatal, ...chapterProblems(n.blocks, book), ...mislabelledCites(n.blocks, store.get(book.id)?.sources ?? book.sources)];
+        const fatal = [...n.fatal, ...chapterProblems(n.blocks, book), ...fileDrift(n.blocks, files), ...mislabelledCites(n.blocks, store.get(book.id)?.sources ?? book.sources)];
         return { value: n.blocks.length ? { summary: reply.data.summary, blocks: n.blocks, sources: added } : undefined, fatal };
       },
     });
@@ -1206,6 +1210,86 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
     });
     log(book.id, `Chapter ${index + 1} failed: ${(e as Error).message}`);
   }
+}
+
+/** A file a guide's steps built: its latest text and the step that wrote it. */
+export type BuiltFile = { lang: string; code: string; chapter: number };
+
+/**
+ * The file a code block holds, when its caption starts with the file's path ("app/server.js: ...",
+ * "保存为 /opt/app/compose.yaml"). Commands and output name no file this way.
+ */
+const FILE_CAPTION = /^\s*(?:保存为|保存到|写入|最终文件[:：]?|save (?:it )?as|final file[:：]?|file[:：]?)?\s*`?((?:~|\.{1,2})?\/?(?:[\w.@-]+\/)*(?:[\w@-]*\.[\w.-]*\w|Dockerfile|Makefile|Caddyfile|Procfile|[\w.@-]+(?=\/?`?\s*[:：(（，,]))|(?:~|\.{1,2})?\/(?:[\w.@-]+\/)+[\w.@-]+)`?(?=$|[\s:：(（，,。;；])/i;
+
+/** The path a code block's caption names as its file, or undefined. */
+export function filePath(block: schema.Block): string | undefined {
+  if (block.type !== "code" || !block.caption) return undefined;
+  const p = FILE_CAPTION.exec(block.caption)?.[1];
+  return p && (p.includes("/") || p.includes(".") || /^(Dockerfile|Makefile|Caddyfile|Procfile)$/i.test(p)) ? p : undefined;
+}
+
+/** Every file the given chapters built, at its latest version, by path. */
+export function builtFiles(chapters: schema.Chapter[]): Map<string, BuiltFile> {
+  const files = new Map<string, BuiltFile>();
+  chapters.forEach((c, i) => {
+    if (c.status !== "done") return;
+    for (const b of c.blocks) {
+      const p = filePath(b);
+      if (p && b.type === "code") {
+        files.delete(p);
+        files.set(p, { lang: b.lang, code: b.code, chapter: i });
+      }
+    }
+  });
+  return files;
+}
+
+/**
+ * How much of the built files a step sees: a small app's whole set of configs and sources fits
+ * (the deploy guides tested had about 9k characters), and it still leaves room for the sources.
+ */
+export const BUILT_FILES_CHARS = 20000;
+
+/** The built files as text for the next step, the most recently changed first when they do not all fit. */
+export function builtFilesText(files: Map<string, BuiltFile>): string {
+  const parts: string[] = [];
+  let used = 0;
+  for (const [p, f] of [...files].reverse()) {
+    const part = `${p} (as of step ${f.chapter + 1}):\n\`\`\`${f.lang}\n${f.code.trimEnd()}\n\`\`\``;
+    if (used + part.length > BUILT_FILES_CHARS) break;
+    parts.unshift(part);
+    used += part.length;
+  }
+  return parts.join("\n\n");
+}
+
+/** A caption that says the file is the earlier one again: final, unchanged, the same. */
+const SAME_FILE_CLAIM = /最终|不变|未变|一致|相同|保留|原样|final|unchanged|same as|as built|as before/i;
+
+/** A section heading that lists the files as they end up: what follows repeats them. */
+const FINAL_FILES_HEADING = /最终|完整文件|全部文件|final|all (?:the )?files/i;
+
+/**
+ * Files a step says it repeats unchanged (or as final) but that differ from the version built
+ * before: the drift that breaks a reader who copies both. Versions shown earlier in the same
+ * chapter count, so "here is the new compose.yaml" followed by its final listing is fine.
+ */
+export function fileDrift(written: schema.Block[], earlier: Map<string, BuiltFile>): string[] {
+  const latest = new Map([...earlier].map(([p, f]) => [p, f.code]));
+  const norm = (t: string) => t.replace(/[ \t]+$/gm, "").trim();
+  const out: string[] = [];
+  let heading = "";
+  for (const b of written) {
+    if (b.type === "markdown") heading = [...b.md.matchAll(/^#{2,4}\s+(.+)$/gm)].pop()?.[1] ?? heading;
+    const p = filePath(b);
+    if (!p || b.type !== "code") continue;
+    const before = latest.get(p);
+    const claimsSame = SAME_FILE_CLAIM.test(b.caption ?? "") || FINAL_FILES_HEADING.test(heading);
+    if (before !== undefined && norm(before) !== norm(b.code) && claimsSame)
+      out.push(`${p} is labelled final or unchanged but differs from the version the reader already has: copy that version exactly, or show the change as this step's new version and say what changed`);
+    latest.set(p, b.code);
+  }
+  return out;
 }
 
 /**
