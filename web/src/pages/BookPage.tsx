@@ -13,6 +13,7 @@ import { highlight, Markdown, MdContext } from "../components/Markdown";
 import * as outline from "../components/Outline";
 import * as refine from "../components/Refine";
 import { ScenePlayer } from "../components/ScenePlayer";
+import * as share from "../components/Share";
 import { TagEditor } from "../components/Tags";
 import { Menu, PageHead, ProgressFeed, SourceList, useElapsed } from "./FlowPage";
 
@@ -142,6 +143,7 @@ export function BookPage({ id }: { id: string }) {
   const [tab, setTab] = React.useState<Tab>("ask");
   // On a phone the panel covers half the screen: open it only when asked.
   const [marginOpen, setMarginOpen] = React.useState(() => !window.matchMedia(NARROW_SCREEN).matches);
+  const [sharing, setSharing] = React.useState(false);
   const [pending, setPending] = React.useState<Pending | null>(null);
   const [drawer, setDrawer] = React.useState<CodeRef | null>(null);
   const [sel, setSel] = React.useState<{ x: number; y: number; below: boolean; anchor: schema.Anchor } | null>(null);
@@ -323,6 +325,7 @@ export function BookPage({ id }: { id: string }) {
         : book.materialKind === "link"
           ? "From a link"
           : MODE_LABEL[book.mode];
+  const originLabel = book.imported ? `Shared · ${origin}` : origin;
 
   const isAt = (t: refine.Target | null, c: schema.Chapter, b: schema.Block) => t?.chapterId === c.id && t.blockId === b.id;
   const renderBlock = (c: schema.Chapter, b: schema.Block, content?: React.ReactNode) => {
@@ -431,9 +434,9 @@ export function BookPage({ id }: { id: string }) {
 
         <div className="reader-wrap" style={{ minWidth: 0 }}>
           <PageHead crumb={folderPath[folderPath.length - 1] ?? "Library"} title={book.title}>
-            <button className="text" onClick={() => (window.location.href = `/api/books/${id}/export`)} title="One HTML file with every diagram, playable anywhere">
-              <Icon name="download" />
-              HTML
+            <button className="text" onClick={() => setSharing(true)} title="An HTML file or a link anyone can open">
+              <Icon name="share" />
+              Share
             </button>
             <Menu icon="list">
               {(close) => (
@@ -450,6 +453,10 @@ export function BookPage({ id }: { id: string }) {
                       Stop writing
                     </button>
                   )}
+                  <button onClick={() => (close(), setSharing(true))}>
+                    <Icon name="share" />
+                    Share…
+                  </button>
                   <button onClick={() => (close(), actions.moveTo({ kind: "book", id, title: book.title }))}>
                     <Icon name="dir" />
                     Move to…
@@ -465,12 +472,13 @@ export function BookPage({ id }: { id: string }) {
               <Icon name="panel" />
             </button>
           </PageHead>
+          {sharing && <share.ShareDialog book={book} onClose={() => setSharing(false)} />}
 
           <div className="reader" ref={readerRef} onMouseUp={onMouseUp}>
             <div className="reader-col">
               <header className="book-cover">
                 <div className="kicker">
-                  <span className="chip">{origin}</span>
+                  <span className="chip">{originLabel}</span>
                   <span className="meta">
                     {[LEVEL_LABEL[book.level], body.length > 0 && plural(body.length, "chapter"), scenes > 0 && plural(scenes, "diagram"), doneCount > 0 && `${minutes} min read`]
                       .filter(Boolean)

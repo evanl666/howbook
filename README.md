@@ -50,6 +50,14 @@ Paste or drop anything; HowBook works out what it is.
 - **A library you can search.** Books, notes and changes save as you go and are there after a restart. Search finds a line, a note or a question across everything.
 - **Folders, as deep as you like.** Drag books into folders and folders into folders, or use *Move to…* on a phone. Delete a book or a folder and *Undo* brings it back; deleted things are cleared out after 30 days.
 
+### Share a book
+
+*Share* in a book's menu opens one small dialog. Chapters, diagrams and sources always go in; your notes and highlights, tags, questions and agent-session excerpts stay out unless you tick them. Local file paths and anything that looks like a key are always taken out.
+
+- **HTML file.** One file with the whole book: chapters, playable diagrams, sources, light and dark. It opens in any browser with no network and nothing to install.
+- **Link.** A *secret gist* on your own GitHub, made with your signed-in `gh`. The link opens a read-only viewer at `evanl666.github.io/howbook`, a static page that fetches the gist in the reader's browser; the gist id stays after `#`, so it never reaches a server of ours (there isn't one). A secret gist is unlisted and not searchable, but anyone with the link can read it. *Update* publishes your latest edits to the same link; *Unpublish* deletes the gist and the link stops working.
+- **Keep your own copy.** A HowBook user drops the shared file (or pastes the link) into the home box and gets an editable copy in their Library: ask, change, note and tag it like any other book. Nothing in a shared file can point at their computer.
+
 <table>
 <tr><td><img src="docs/agent-walkthrough.png" alt="A walkthrough of a Claude Code session, each claim linked to its session step"></td><td><img src="docs/refine.png" alt="Changing one paragraph: expand, simpler, add example, add diagram, it's wrong"></td></tr>
 <tr><td align="center">How Claude Code built it, linked to each session step</td><td align="center">Change any part; the rest stays as it was</td></tr>
@@ -83,7 +91,7 @@ howbook repo [path] ["focus"]            a code repository and how it was built
 howbook text notes.md ["focus"]          your own text
 howbook flow --mermaid diagram.mmd       animate a Mermaid diagram
 howbook flow --trace session.har         replay a real request (HAR / OpenTelemetry / Jaeger)
-howbook export <id> [-o file]            save a book or diagram as one HTML file
+howbook export <id> [-o file]            save a book or diagram as one HTML file to share (nothing personal in it)
 
 --full (write the whole book now)    --level beginner|intermediate|expert    --lang auto|English|中文|…
 --length short|standard|deep    --provider claude-cli|codex-cli|copilot-cli|anthropic|openai
@@ -96,6 +104,8 @@ howbook export <id> [-o file]            save a book or diagram as one HTML file
 | `HOWBOOK_PROVIDER` | Default provider |
 | `HOWBOOK_CLAUDE_MODEL`, `HOWBOOK_CODEX_MODEL`, `HOWBOOK_COPILOT_MODEL`, `HOWBOOK_ANTHROPIC_MODEL`, `HOWBOOK_OPENAI_MODEL` | Model per provider |
 | `HOWBOOK_CLAUDE_BIN`, `HOWBOOK_CODEX_BIN`, `HOWBOOK_COPILOT_BIN` | Path to the CLI if it is not on `PATH` |
+| `HOWBOOK_VIEWER_URL` | Where share links open (default `https://evanl666.github.io/howbook/`); point it at your own copy of the viewer |
+| `HOWBOOK_GH` | Path to the GitHub CLI used for share links (default `gh`) |
 
 ## How it works
 
@@ -157,6 +167,12 @@ howbook github.com/sindresorhus/p-limit      # 也可以是链接、PDF、文件
 - 高亮、页边笔记、"稍后再读"标记在改写后依然挂在原处；底下的文字变了，笔记会提示你。
 - 任何一句都能变成复习卡片，按间隔重复回来考你。
 - 自动保存，重启后都在；可以搜索所有书里的句子、笔记和问题。
+
+**分享一本书**
+- 书的菜单里点 *Share*，一个小窗口。章节、图和来源一定会带上；你的笔记和高亮、标签、提问、agent 会话片段默认都不带，勾上才带。本地文件路径和看起来像密钥的内容一律去掉。
+- **HTML 文件**：整本书一个文件，章节、可播放的图、来源、深浅色都在，任何浏览器离线就能打开。
+- **链接**：用你已登录的 `gh` 在你自己的 GitHub 上建一个 *secret gist*。链接打开 `evanl666.github.io/howbook` 上的只读阅读页，由读者的浏览器去取 gist；gist id 在 `#` 后面，不会发到任何服务器。secret gist 不会被列出或搜到，但拿到链接的人都能看。*Update* 把最新修改发到同一个链接，*Unpublish* 删除 gist，链接随即失效。
+- **存一份自己的**：HowBook 用户把分享的文件拖进首页输入框（或粘贴链接），就得到一份可编辑的副本，可以继续问、改、记笔记、打标签。
 
 ## 安装
 

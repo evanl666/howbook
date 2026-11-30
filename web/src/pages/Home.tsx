@@ -12,9 +12,10 @@ type Attachment =
   | { kind: "session"; session: schema.SessionListItem }
   | { kind: "repo"; path: string }
   | { kind: "trace"; name: string; text: string }
-  | { kind: "pdf"; name: string; data: string };
+  | { kind: "pdf"; name: string; data: string }
+  | { kind: "shared"; name: string; html: string };
 
-type Kind = "session" | "repo" | "trace" | "pdf" | "mermaid" | "material" | "github" | "link" | "folder" | "sessionFile" | "question";
+type Kind = "session" | "repo" | "trace" | "pdf" | "shared" | "shareLink" | "mermaid" | "material" | "github" | "link" | "folder" | "sessionFile" | "question";
 
 /** Text this long reads as material to learn from, not a question. */
 const LONG_TEXT_CHARS = 600;
@@ -25,6 +26,9 @@ const NARROW = "(max-width: 860px)";
 const MERMAID_START = /^\s*(sequenceDiagram|flowchart\s|graph\s)/;
 const GITHUB_REPO = /^(https?:\/\/)?(www\.)?github\.com\/[\w.-]+\/[\w.-]+(\.git)?(\/tree\/[^/\s]+)?\/?$/i;
 const LINK = /^https?:\/\/\S+$/i;
+/** A HowBook share link (the viewer with `#gist=owner/id`) or the gist page itself. */
+const SHARE_LINK = /^\S*#gist=[\w-]+\/[0-9a-f]{8,}\s*$|^https?:\/\/gist\.github\.com\/[\w-]+\/[0-9a-f]{8,}\/?\s*$/i;
+const HTML_FILE = /\.html?$/i;
 const LOCAL_PATH = /^(~|\/)[^\n]*$/;
 /** Text files dropped on the box are read in as material, like pasted text. */
 const TEXT_FILE = /\.(md|markdown|txt|rst|adoc)$/i;
@@ -56,6 +60,7 @@ function folderName(cwd: string): string {
 export function detect(text: string): Kind {
   const t = text.trim();
   if (MERMAID_START.test(t)) return "mermaid";
+  if (SHARE_LINK.test(t)) return "shareLink";
   if (GITHUB_REPO.test(t)) return "github";
   if (LINK.test(t)) return "link";
   if (LOCAL_PATH.test(t)) return /\.jsonl$/i.test(t) ? "sessionFile" : "folder";
@@ -72,6 +77,8 @@ const HINT: Record<Kind, string> = {
   github: "A GitHub repo: clones it, then explains how it works.",
   link: "A link: reads the article or PDF, then explains it with diagrams.",
   pdf: "Reads the PDF, then explains it with diagrams.",
+  shared: "A shared book: adds your own copy to the Library, to edit and ask.",
+  shareLink: "A shared book link: adds your own copy to the Library, to edit and ask.",
   trace: "Replays the real request. No model needed.",
   mermaid: "Mermaid diagram: plays right away. No model needed.",
   material: "Your text: explained with diagrams. ⌘↩ to send.",
@@ -206,7 +213,7 @@ export function Home() {
 
   const usable = providers.data?.providers.filter((p) => p.ok) ?? [];
   const kind: Kind = attach?.kind ?? detect(text);
-  const needsModel = kind !== "trace" && kind !== "mermaid";
+  const needsModel = kind !== "trace" && kind !== "mermaid" && kind !== "shared" && kind !== "shareLink";
   const providerOk = !needsModel || usable.length > 0;
   const canSend = !sending && providerOk && (attach ? attach.kind !== "repo" || attach.path.trim().length > 0 : text.trim().length > 0);
 
@@ -223,6 +230,11 @@ export function Home() {
   const readFile = async (file: File | undefined) => {
     if (!file) return;
     if (/\.pdf$/i.test(file.name) || file.type === "application/pdf") setAttach({ kind: "pdf", name: file.name, data: base64(await file.arrayBuffer()) });
+    else if (HTML_FILE.test(file.name) || file.type === "text/html") {
+      const html = await file.text();
+      if (html.includes("howbook-data")) setAttach({ kind: "shared", name: file.name, html });
+      else toast("That HTML file isn't a shared HowBook.");
+    }
     else if (TEXT_FILE.test(file.name)) setText(await file.text());
     else setAttach({ kind: "trace", name: file.name, text: await file.text() });
     areaRef.current?.focus();
@@ -232,6 +244,18 @@ export function Home() {
     if (!canSend) return;
     setSending(true);
     setError("");
+    if (attach?.kind === "shared" || kind === "shareLink") {
+      try {
+        const { book } = await api.post<{ book: { id: string } }>("/api/import", attach?.kind === "shared" ? { html: attach.html } : { link: text.trim() });
+        api.libraryChanged();
+        toast("Added to your Library");
+        router.navigate(`/book/${book.id}`);
+      } catch (e) {
+        setError((e as Error).message);
+        setSending(false);
+      }
+      return;
+    }
     const common = { level, language, provider: provider || undefined };
     const body =
       attach?.kind === "session"
@@ -277,11 +301,13 @@ export function Home() {
       ? "Anything to focus on? e.g. why it wrote the tests first (optional)"
       : attach?.kind === "repo"
         ? "What should it explain? e.g. how a request goes from route to database (optional)"
-        : attach?.kind === "pdf"
-          ? "What do you want from it? (optional)"
-          : attach?.kind === "trace"
-            ? "What was this request? (optional)"
-            : "Ask how something works, or paste a GitHub repo, a link, notes or a Mermaid diagram.";
+        : attach?.kind === "shared"
+          ? "Press Enter to add it to your Library."
+          : attach?.kind === "pdf"
+            ? "What do you want from it? (optional)"
+            : attach?.kind === "trace"
+              ? "What was this request? (optional)"
+              : "Ask how something works, or paste a GitHub repo, a link, notes or a Mermaid diagram.";
   const hint = HINT[kind];
   const sessions = recent.data?.sessions.slice(0, RECENT_SESSIONS) ?? [];
 
@@ -328,9 +354,9 @@ export function Home() {
               </>
             ) : (
               <>
-                <Icon name={attach.kind === "pdf" ? "file" : "clock"} size={14} className="muted" />
+                <Icon name={attach.kind === "pdf" ? "file" : attach.kind === "shared" ? "book" : "clock"} size={14} className="muted" />
                 <span className="at">{attach.name}</span>
-                <span className="small muted">{attach.kind === "pdf" ? "PDF" : "trace · stays on your computer"}</span>
+                <span className="small muted">{attach.kind === "pdf" ? "PDF" : attach.kind === "shared" ? "shared HowBook" : "trace · stays on your computer"}</span>
               </>
             )}
             <button className="icon" onClick={() => setAttach(null)} aria-label="Remove" title="Remove">
@@ -348,7 +374,7 @@ export function Home() {
           rows={kind === "mermaid" || kind === "material" ? 8 : 2}
           aria-label="What do you want to understand?"
         />
-        <input ref={fileRef} type="file" accept=".pdf,.har,.json,.md,.markdown,.txt,application/pdf,application/json,text/plain" hidden onChange={(e) => (void readFile(e.target.files?.[0]), (e.target.value = ""))} />
+        <input ref={fileRef} type="file" accept=".pdf,.html,.htm,.har,.json,.md,.markdown,.txt,application/pdf,text/html,application/json,text/plain" hidden onChange={(e) => (void readFile(e.target.files?.[0]), (e.target.value = ""))} />
         <div className="bottom">
           <AttachMenu onSession={() => setPicking(true)} onRepo={() => setAttach({ kind: "repo", path: "" })} onFile={() => fileRef.current?.click()} />
           {needsModel && (
