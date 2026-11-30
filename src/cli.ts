@@ -8,7 +8,12 @@ import * as util from "node:util";
 import * as exporter from "./server/export";
 import * as share from "./server/share";
 import * as server from "./server/index";
+import * as sessions from "./server/sessions";
+import * as skill from "./server/skill";
 import * as store from "./server/store";
+
+/** Set by the build (tsup.config.ts); absent when run from source. */
+declare const __HOWBOOK_VERSION__: string | undefined;
 
 const HELP = `HowBook: understand how anything works, with diagrams that move.
 
@@ -19,13 +24,16 @@ Usage
                                          a GitHub repo or path  github.com/sindresorhus/p-limit, ./my-app
                                          an article or PDF      https://…, paper.pdf
                                          an agent session log   ~/.claude/projects/…/<id>.jsonl
-  howbook session [file|latest] ["focus"]  how a Claude Code, Codex or Copilot session built it
-                                         (latest: the newest session started in this folder)
+  howbook session [file|latest|current] ["focus"]  how a Claude Code, Codex or Copilot session built it
+                                         (latest: the newest session started in this folder;
+                                          current: the agent session this runs inside)
   howbook repo [path] ["focus"]        a code repository and how it was built
   howbook text notes.md ["focus"]      your own text
   howbook flow --mermaid diagram.mmd   animate a Mermaid diagram (no AI needed)
   howbook flow --trace session.har     replay a real request (HAR / OpenTelemetry / Jaeger JSON)
   howbook export <id> [-o file]        save a book or diagram as one HTML file to share
+  howbook skill install [agent]        add /howbook to Claude Code, Codex and Copilot CLI
+  howbook skill remove [agent]         take it out again (agent: claude, codex or copilot)
 
 Options
   --full         write the whole book now (default: the opening diagram; grow it in the app)
@@ -35,7 +43,8 @@ Options
   --provider claude-cli|codex-cli|copilot-cli|anthropic|openai
   --no-web       do not research the web
   --port <n>     (default ${server.DEFAULT_PORT})
-  --no-open      do not open the browser
+  --no-open      do not open the browser (or set HOWBOOK_NO_OPEN=1)
+  --detach       keep HowBook running in the background and return at once (for agents and scripts)
   --wait         wait until it is written and print where it is (for scripts)
 `;
 
@@ -43,6 +52,10 @@ Options
 const WAIT_POLL_MS = 2000;
 /** How long to wait for a server that is starting elsewhere to answer. */
 const PING_TIMEOUT_MS = 1500;
+/** A background server answers in about a second; allow for a slow disk or a cold npx cache. */
+const DETACHED_START_TIMEOUT_MS = 20_000;
+/** How often to check whether the background server is up. */
+const DETACHED_POLL_MS = 200;
 
 function openBrowser(target: string): void {
   const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
@@ -87,10 +100,35 @@ async function latestSession(base: string): Promise<string> {
   throw new Error("No Claude Code, Codex or Copilot sessions found on this computer.");
 }
 
-/** Uses a HowBook already running on the port, or starts one in this process. */
-async function ensureServer(port: number): Promise<{ base: string; owned: boolean }> {
+/** Starts `howbook serve` as its own background process, logging to ~/.howbook/server.log, and waits until it answers. */
+async function startDetached(base: string, port: number): Promise<void> {
+  const log = path.join(store.home(), "server.log");
+  fs.mkdirSync(path.dirname(log), { recursive: true });
+  const out = fs.openSync(log, "a");
+  const child = childProcess.spawn(process.execPath, [...process.execArgv, process.argv[1]!, "serve", "--no-open", "--port", String(port)], {
+    detached: true,
+    stdio: ["ignore", out, out],
+    env: { ...process.env, HOWBOOK_PORT: String(port) },
+  });
+  child.unref();
+  fs.closeSync(out);
+  const deadline = Date.now() + DETACHED_START_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    if (await ping(base)) return;
+    if (child.exitCode !== null) break;
+    await new Promise((r) => setTimeout(r, DETACHED_POLL_MS));
+  }
+  throw new Error(`HowBook did not start in the background; see ${log}`);
+}
+
+/** Uses a HowBook already running on the port, or starts one: in this process, or in the background with --detach. */
+async function ensureServer(port: number, detach: boolean): Promise<{ base: string; owned: boolean }> {
   const base = `http://localhost:${port}`;
   if (await ping(base)) return { base, owned: false };
+  if (detach) {
+    await startDetached(base, port);
+    return { base, owned: false };
+  }
   const started = await server.start(port);
   return { base: started.url, owned: true };
 }
@@ -134,6 +172,7 @@ async function main(): Promise<number> {
       "no-web": { type: "boolean" },
       port: { type: "string" },
       "no-open": { type: "boolean" },
+      detach: { type: "boolean" },
       wait: { type: "boolean" },
       full: { type: "boolean" },
       mermaid: { type: "string" },
@@ -148,7 +187,7 @@ async function main(): Promise<number> {
     return 0;
   }
   if (values.version) {
-    console.log(process.env.npm_package_version ?? "howbook");
+    console.log(typeof __HOWBOOK_VERSION__ === "string" ? __HOWBOOK_VERSION__ : (process.env.npm_package_version ?? "dev"));
     return 0;
   }
   const port = Number(values.port ?? process.env.HOWBOOK_PORT ?? server.DEFAULT_PORT);
@@ -169,7 +208,9 @@ async function main(): Promise<number> {
     return 0;
   }
 
-  const { base, owned } = await ensureServer(port);
+  if (command === "skill") return skillCommand(rest);
+
+  const { base, owned } = await ensureServer(port, !!values.detach && command !== "serve");
   let route = "/";
   let item: { kind: "books" | "flows"; id: string } | undefined;
 
@@ -183,7 +224,8 @@ async function main(): Promise<number> {
     item = { kind: "flows", id: flow.id };
     route = `/flow/${flow.id}`;
   } else if (command === "session") {
-    const file = rest[0] && rest[0] !== "latest" ? path.resolve(expandHome(rest[0])) : await latestSession(base);
+    const which = rest[0] ?? "latest";
+    const file = which === "current" ? (sessions.currentSession() ?? (await latestSession(base))) : which === "latest" ? await latestSession(base) : path.resolve(expandHome(which));
     const { book } = (await post(base, "/api/books", { mode: "session", sessionFile: file, prompt: rest.slice(1).join(" "), ...common })) as { book: { id: string } };
     item = { kind: "books", id: book.id };
   } else if (command === "repo") {
@@ -209,10 +251,35 @@ async function main(): Promise<number> {
     return ok ? 0 : 1;
   }
   console.log(`HowBook: ${base}${route}`);
-  if (!values["no-open"]) openBrowser(`${base}${route}`);
+  if (!values["no-open"] && process.env.HOWBOOK_NO_OPEN !== "1") openBrowser(`${base}${route}`);
   if (!owned) return 0;
   console.error("Press Ctrl+C to stop.");
   await new Promise(() => undefined);
+  return 0;
+}
+
+const SKILL_STATUS: Record<skill.SkillResult["status"], string> = {
+  installed: "added",
+  updated: "updated",
+  unchanged: "already there",
+  removed: "removed",
+  absent: "not installed",
+  "no-agent": "skipped, not on this computer",
+};
+
+/** `howbook skill install|remove [claude|codex|copilot]`. */
+function skillCommand(args: string[]): number {
+  const [action, agent] = args;
+  if (action !== "install" && action !== "remove") throw new Error("Usage: howbook skill install|remove [claude|codex|copilot]");
+  if (agent && !sessions.AGENTS.includes(agent as sessions.Agent)) throw new Error(`Unknown agent "${agent}": use claude, codex or copilot.`);
+  const agents = agent ? [agent as sessions.Agent] : undefined;
+  const results = action === "install" ? skill.install({ agents }) : skill.remove({ agents });
+  for (const r of results) console.log(`  ${sessions.AGENT_LABEL[r.agent].padEnd(12)} ${SKILL_STATUS[r.status]}${r.status === "no-agent" || r.status === "absent" ? "" : `  ${r.file}`}`);
+  if (action === "install" && results.some((r) => r.status !== "no-agent")) console.log("\nIn a session, type /howbook (Codex: $howbook) to see how that session built it.");
+  if (action === "install" && results.every((r) => r.status === "no-agent")) {
+    console.error("No Claude Code, Codex or Copilot CLI found (looked for ~/.claude, ~/.codex and ~/.copilot).");
+    return 1;
+  }
   return 0;
 }
 

@@ -25,7 +25,8 @@ const C = {
 };
 const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
 const TITLE_H = 58;
-const CAPTION_H = 104;
+/** Three narration lines end near 94px; the rest keeps "made with HowBook" clear of them. */
+const CAPTION_H = 122;
 /** A packet's trip is this many frames; more is smoother but makes the file bigger. */
 const TRAVEL_FRAMES = 9;
 const FRAME_MS = 60;

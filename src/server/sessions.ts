@@ -390,6 +390,36 @@ export function agentOf(file: string, homes: Homes = defaultHomes()): Agent | un
   return undefined;
 }
 
+/** Env vars an agent sets for the commands it runs, naming its own session. */
+export const SESSION_ID_ENV: Record<Agent, string[]> = {
+  claude: ["CLAUDE_CODE_SESSION_ID"],
+  codex: ["CODEX_THREAD_ID", "CODEX_SESSION_ID"],
+  copilot: ["COPILOT_AGENT_SESSION_ID"],
+};
+
+/**
+ * The log of the agent session this process runs in, when it runs inside
+ * Claude Code, Codex or Copilot CLI and that agent names its session in the
+ * environment. Agents nest (one can start another), so several may be named:
+ * the one written to most recently is the one at work now.
+ *
+ * @param env - The environment to read (default process.env).
+ * @param homes - Where the agents keep their logs.
+ * @returns The log file, or undefined when no named session is found.
+ */
+export function currentSession(env: NodeJS.ProcessEnv = process.env, homes: Homes = defaultHomes()): string | undefined {
+  let best: { file: string; mtime: number } | undefined;
+  for (const agent of AGENTS) {
+    const ids = SESSION_ID_ENV[agent].map((k) => env[k]?.trim()).filter((v): v is string => !!v && /^[\w-]{8,}$/.test(v));
+    if (!ids.length) continue;
+    for (const c of candidates(agent, homes)) {
+      const name = agent === "copilot" ? path.basename(path.dirname(c.file)) : path.basename(c.file, ".jsonl");
+      if (ids.some((id) => name === id || name.endsWith(`-${id}`)) && (!best || c.mtime > best.mtime)) best = c;
+    }
+  }
+  return best?.file;
+}
+
 /** Shows paths inside the session's folder relative to it: shorter, and they match code refs. */
 function relativize(list: SessionStep[], cwd: string): void {
   const root = cwd.endsWith("/") ? cwd : `${cwd}/`;

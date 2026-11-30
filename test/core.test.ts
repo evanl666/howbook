@@ -1,3 +1,6 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import * as vitest from "vitest";
 import * as look from "../src/shared/look";
 import * as mermaid from "../src/shared/mermaid";
@@ -138,6 +141,19 @@ describe("blocks", () => {
     if (s.type !== "scene") throw new Error("expected scene");
     expect(s.scene.actors[1]!.kind).toBe("service");
     expect(s.scene.steps[0]!.refs).toEqual([{ type: "source", sourceId: "s1" }]);
+  });
+  it("drops a malformed ref instead of rejecting the diagram", () => {
+    const step = { ...sceneRaw.steps[0], refs: ["s1", { type: "code", step: 4 }, { type: "session", n: 2 }, 7, { type: "code", path: "a.py", lines: "3-5" }] };
+    const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), "howbook-refs-"));
+    fs.writeFileSync(path.join(repoRoot, "a.py"), "1\n2\n3\n4\n5\n6\n");
+    const n = blocks.normalizeBlocks([{ type: "scene", scene: { ...sceneRaw, steps: [step] } }], { ...ctx, repoRoot });
+    expect(n.fatal).toEqual([]);
+    const s = n.blocks[0]!;
+    if (s.type !== "scene") throw new Error("expected scene");
+    expect(s.scene.steps[0]!.refs).toEqual([
+      { type: "source", sourceId: "s1" },
+      { type: "code", file: "a.py", startLine: 3, endLine: 5 },
+    ]);
   });
   it("flags fatal problems: empty, unknown actors, bad quiz answer", () => {
     expect(blocks.normalizeBlocks([], ctx).fatal[0]).toMatch(/empty/);
