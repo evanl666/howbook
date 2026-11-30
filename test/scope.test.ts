@@ -57,6 +57,14 @@ describe("broad book prompts", () => {
     expect(broad).toContain("step 3 of a guide");
     expect(broad).toContain("### What you have now");
   });
+
+  it("keeps a book on the reader's material and shows chapters the opening diagram", () => {
+    const args = { bookTitle: "B", plan: "1. A", chapterIndex: 0, chapterCount: 6, chapter: "Title: A", sources: "", level: "intermediate" as const, knows: "", language: "English", repo: false, broad: true };
+    expect(prompts.chapterPrompt(args)).not.toContain("reader's material");
+    expect(prompts.chapterPrompt({ ...args, material: true })).toContain("teaches the reader's material");
+    expect(prompts.chapterPrompt(args)).not.toContain("THE OPENING DIAGRAM");
+    expect(prompts.chapterPrompt({ ...args, lead: "1. Ask the resolver" })).toContain("THE OPENING DIAGRAM the reader has already watched");
+  });
 });
 
 describe("merging sources from calls that number them independently", () => {

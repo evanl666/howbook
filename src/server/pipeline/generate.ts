@@ -1067,6 +1067,9 @@ export function applyPlan(b: schema.Book, plan: Plan, costUsd: number): schema.B
 async function openWith(book: schema.Book, provider: types.Provider, signal: AbortSignal): Promise<void> {
   try {
     await sketch(book, provider, signal);
+    store.update(book.id, (b) => {
+      b.progress.push({ at: now(), text: "Overview diagram ready" });
+    });
   } catch (e) {
     if (!signal.aborted) log(book.id, `Skipped the overview diagram: ${(e as Error).message}`);
   }
@@ -1171,6 +1174,7 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
         bible: book.bible,
         asks: book.asks,
         lead: leadText(store.get(book.id) ?? book),
+        material: Boolean(book.material),
       }),
       tools: { repoRoot: book.repo?.root },
       signal,

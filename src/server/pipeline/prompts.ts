@@ -124,7 +124,8 @@ Principles:
 - Start from something concrete (one real request, one real example), then generalize.
 - Explain WHY, not only WHAT: the problem each piece solves and what would break without it.
 - Use realistic, consistent example values (the same user id, the same URL) across a chapter.
-- Short paragraphs, plain words, bold the key idea of a section. No filler, no hype, no "in this chapter we will", no recap of earlier chapters.
+- Short paragraphs, plain words. Bold at most one phrase per section, where its key idea is. Say what a thing is and does; do not build sentences as "X is not Y" contrasts or slogans. No filler, no hype, no "in this chapter we will", no recap of earlier chapters, no talk about which chapter owns what (refer back by the chapter's title, once).
+- In a book not in English, use the reader's language for ordinary words; give an English technical term once in brackets where it first appears, then use one name for it.
 - Every chapter teaches something new. Never re-tell a walkthrough, example or scenario that another chapter tells; point back to it in one line instead.
 
 You always answer with a single JSON object and nothing else: no prose before or after, no markdown fences.`;
@@ -149,6 +150,7 @@ Rules:
 - narration: what happens at this step AND why it matters. This is what the reader reads while the packet moves. Make each one teach something.
 - Actors are things that act or hold data (a process, a service, a table, a file, a person), never a concept or a rule. No step that only restates the text; show a decision rule in the text or a table instead.
 - Narration teaches; it never tells the reader how to use the player ("press play", "click").
+- Payloads and state use exactly the example values the text and the book's fixed facts use: a scene never changes a number the prose just gave.
 - Every step shows something new. Merge near-identical steps (the same message to several replicas or partitions, a retry that changes nothing) into one step that says how many. Never pad the path to reach a step count.
 - Numbers, names and ids in payloads, state and narration agree with each other and with the text around the scene.
 - state: what changes inside an actor because of this step (a row written, a cache filled, a key derived). Use it; it makes the scene feel alive.
@@ -262,6 +264,8 @@ export function chapterPrompt(args: {
   asks?: Asks;
   /** The opening diagram the reader already watched, as text. */
   lead?: string;
+  /** The book teaches material the reader gave (a paper, an article, notes). */
+  material?: boolean;
 }): string {
   return `You are writing chapter ${args.chapterIndex + 1} of ${args.chapterCount} of the book "${args.bookTitle}".
 ${readerLine(args.level, args.knows, args.language, args.asks)}
@@ -276,7 +280,7 @@ SOURCES you may cite (cite as [s1] in markdown, and in scene step refs):
 ${args.sources}
 Each id names exactly one page. To cite a page that is not listed (one you read now), add it to "sources" in your reply with a new id n1, n2, ... and cite it as [n1]; never give a listed id to another page. Do not end the chapter with a list of references: the book has one.
 ${args.session ? `\nThis book is a walkthrough of a ${args.session} session; the SOURCES above include its transcript.\n${SESSION_RULES}\n` : ""}${args.repo ? "\nThis book is about a code repository. Read the files you need with your tools before writing. Code refs and file paths must be exact (real file, real line numbers you have read). Prefer showing real code with a ref over illustrations.\n" : ""}
-${args.broad ? broadChapterRules(args.chapterIndex, args.guide) : `Write the chapter: ${args.asks?.short ? "500 to 1000" : "900 to 1800"} words of markdown in total, plus at least one scene (two if the chapter covers two processes), one or two callouts, and exactly one quiz at the end. Interleave: introduce with markdown, then the scene right where the process is described, then markdown that unpacks what the reader just watched.${args.guide ? ` It is step ${args.chapterIndex + 1} of a guide: give the work as numbered actions, starting from exactly what the previous step left.` : ""}`}
+${args.broad ? broadChapterRules(args.chapterIndex, args.guide, args.material) : `Write the chapter: ${args.asks?.short ? "500 to 1000" : "900 to 1800"} words of markdown in total, plus at least one scene (two if the chapter covers two processes), one or two callouts, and exactly one quiz at the end. Interleave: introduce with markdown, then the scene right where the process is described, then markdown that unpacks what the reader just watched.${args.guide ? ` It is step ${args.chapterIndex + 1} of a guide: give the work as numbered actions, starting from exactly what the previous step left.` : ""}`}
 ${args.asks?.code ? "The reader asked for code: this chapter must include at least one code block with real, runnable code for what it teaches.\n" : ""}
 ${BLOCK_RULES}
 
@@ -286,7 +290,7 @@ Return JSON: {"summary":"two sentences: what this chapter explains","blocks":[ .
 }
 
 /** Writing rules for a chapter of a broad book: the depth of a good engineering book chapter. */
-function broadChapterRules(index: number, guide?: boolean): string {
+function broadChapterRules(index: number, guide?: boolean, material?: boolean): string {
   return `This book answers a broad request, so the chapter must have the depth of a good engineering book chapter that a practitioner can build from. Write 1800 to 3000 words of markdown in total, organised as 4 to 6 sections, each under its own ### heading. Across the sections, cover what applies:
 - The components: what each one is, what it is responsible for, and real products or open-source projects that fill the role.
 - Decisions and trade-offs: the real options, when to pick which, what each costs. A small markdown table comparing options is welcome.
@@ -295,7 +299,9 @@ function broadChapterRules(index: number, guide?: boolean): string {
 - Failure modes: what goes wrong in production, how you notice, how you contain it.
 ${guide ? `- It is step ${index + 1} of a guide followed in order: open with one sentence on what is in place from the earlier steps and what this step adds; give the work as numbered actions where the reader acts; end with a short "### What you have now" section and what the next step adds.
 - Start from exactly what the earlier steps left (the same names, paths, ports and versions). When you change a file an earlier step wrote, show its complete new version, keeping everything the earlier steps put in it. Code in one language and module system throughout.
-- Only what this step needs to reach its goal; leave optional extras out.` : "- End with a short checklist of the decisions the reader must make, as a markdown list."}
+- Only what this step needs to reach its goal; leave optional extras out. Explain the inner workings only as far as the reader needs them to do the step and to fix it when it fails.
+- Commands the reader types into their own shell never use \`set -e\`, \`set -u\` or \`exit\` (one failure would close their session); put such lines in a script file and run that.
+- When the reader named a kind of platform rather than a product ("a cloud server", "a database"), use one for the example values and give the equivalent steps or names for the others the reader likely uses (for a Chinese reader: Alibaba Cloud and Tencent Cloud as well as AWS), briefly.` : "- End with a short checklist of the decisions the reader must make, as a markdown list."}${material ? "\n- The book teaches the reader's material. Real products, operations and tooling appear only as short illustrations of its ideas, never as sections of their own; the material's own ideas, arguments and evidence fill the chapter." : ""}
 Include at least one scene (two when the chapter describes two processes), one or two callouts (the key insight, a common mistake), and exactly one quiz at the end. Cite sources inline [s1] for every fact that is not common knowledge. Interleave: put each scene right where its process is described, then unpack what the reader just watched.`;
 }
 
@@ -388,7 +394,7 @@ ${readerLine(args.level, args.knows, args.language, args.asks)}
 ${material}
 ${args.web ? "First check the facts on the web (official docs, specs, well-known engineering posts); read 3 to 8 sources. " : ""}Then design ONE excellent scene that shows the process end to end, with a concrete running example, and 1 or 2 branches for the most instructive alternative paths (failure, cache miss, retry...).
 The narration must teach: each step says what happens and why. Payloads must be concrete and realistic.
-${args.opensBook ? "This diagram opens a book whose chapters teach each part in detail: show the big picture, one step per stage, and leave commands, config files and code to the chapters (a payload names what travels, not a whole file).\n" : ""}
+${args.opensBook ? "This diagram opens a book whose chapters teach each part in detail: show the big picture, one step per stage, and leave commands, config files and code to the chapters (a payload names what travels, not a whole file). No branches: the chapters tell the variants and failures.\n" : ""}
 ${SCENE_RULES}
 
 Return JSON:
@@ -506,7 +512,8 @@ export const SESSION_RULES = `THE SESSION is a numbered transcript of a coding a
 - Look for the turning points: the plan it made, forks (where it chose between options or changed course), failures it hit and how it found and fixed them, and what it verified.
 - Teach the ideas underneath (the technique, the library, the design pattern) so the reader could do it themselves, not just a log of what happened.
 - The subject is how the agent worked, not a tour of the code as it is now. Each section is a moment of the session: what the agent saw, what it tried, what it changed and how it checked. Show code only where it is what the agent read or changed at that moment.
-- When the plan names a result (a fix, a count, a verdict), find it in the transcript and tell it with its step; the result usually comes in the agent's messages a few steps after the request.`;
+- When the plan names a result (a fix, a count, a verdict), find it in the transcript and tell it with its step; the result usually comes in the agent's messages a few steps after the request.
+- Do not audit the code as it stands now for risks the session never touched, and do not fill gaps with methods the agent did not use. A gap the session left gets one sentence at most, at the end of its chapter.`;
 
 /** The lead diagram of a coding-agent session: its key moves as a timeline. */
 export function sessionSketchPrompt(args: {
