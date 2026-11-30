@@ -539,19 +539,50 @@ const within = (dir: string, root: string): boolean => {
  * @param options.minSteps - Fewer steps than this is a probe, left out (default MIN_STEPS).
  * @param options.homes - Where the agents keep their logs.
  */
-export function listSessions(options: { limit?: number; cwd?: string; scanned?: number; minSteps?: number; homes?: Homes } = {}): SessionInfo[] {
+export function listSessions(options: ListOptions = {}): SessionInfo[] {
+  return finish([...sessionInfos(options)], options);
+}
+
+/**
+ * `listSessions` without holding the server: it yields to other requests between log files, so a
+ * slow disk (hundreds of logs, a busy machine) never freezes the app.
+ */
+export async function listSessionsAsync(options: ListOptions = {}): Promise<SessionInfo[]> {
+  const out: SessionInfo[] = [];
+  for (const info of sessionInfos(options, true)) {
+    if (info) out.push(info);
+    await new Promise((r) => setImmediate(r));
+  }
+  return finish(out, options);
+}
+
+export interface ListOptions {
+  limit?: number;
+  cwd?: string;
+  scanned?: number;
+  minSteps?: number;
+  homes?: Homes;
+}
+
+/** Each matching session; with `ticks`, also undefined after each file checked, as a point to yield. */
+function sessionInfos(options: ListOptions, ticks: true): Generator<SessionInfo | undefined>;
+function sessionInfos(options: ListOptions): Generator<SessionInfo>;
+function* sessionInfos(options: ListOptions, ticks = false): Generator<SessionInfo | undefined> {
   const homes = options.homes ?? defaultHomes();
   const want = options.cwd ? path.resolve(options.cwd) : undefined;
   const minSteps = options.minSteps ?? MIN_STEPS;
-  const out: SessionInfo[] = [];
   for (const agent of AGENTS) {
     for (const { file, mtime } of candidates(agent, homes).slice(0, options.scanned ?? FILES_SCANNED)) {
+      if (ticks) yield undefined;
       if (want && !within(quickCwd(agent, file) || "/", want)) continue;
       const info = headInfo(agent, file, mtime);
       if (info.steps < minSteps || !info.prompts || isOwnRun(agent, file, info)) continue;
-      out.push(info);
+      yield info;
     }
   }
+}
+
+function finish(out: SessionInfo[], options: ListOptions): SessionInfo[] {
   out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   return options.limit ? out.slice(0, options.limit) : out;
 }

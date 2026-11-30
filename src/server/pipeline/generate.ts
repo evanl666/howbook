@@ -130,7 +130,7 @@ const LeadReply = z.object({
     .default([]),
   scene: z.unknown(),
   /** After the diagram of a quick book: what to take away and what it left out. */
-  takeaway: z.string().nullish(),
+  takeaway: z.string().nullish().catch(undefined),
 });
 
 const NarrateReply = z.object({
@@ -281,8 +281,8 @@ export async function createBook(input: NewBook): Promise<schema.Book> {
   const provider = await providers.pick(input.provider);
   let repo: schema.Book["repo"];
   if (input.mode === "repo" || repoRoot) {
-    const ctx = repoContext.scan(repoRoot!);
-    repo = { root: repoRoot!, name: github ? `${github.owner}/${github.name}` : ctx.name, head: ctx.head };
+    // Only the name and commit here: the full scan (files, history, sessions) runs with the research.
+    repo = { root: repoRoot!, name: github ? `${github.owner}/${github.name}` : path.basename(path.resolve(repoRoot!)), head: await repoContext.headOf(repoRoot!) };
   }
   const material = (article?.text ?? input.material)?.trim().slice(0, MAX_MATERIAL_CHARS);
   const materialSource: schema.Source | undefined = article
@@ -757,7 +757,7 @@ async function sketch(book: schema.Book, provider: types.Provider, signal: Abort
     });
   } else if (book.mode === "repo") {
     onActivity("Scanning the repository, its history and agent sessions");
-    const ctx = repoContext.scan(book.repo!.root);
+    const ctx = await repoContext.scan(book.repo!.root);
     prompt = prompts.repoSketchPrompt({ request: book.prompt, repoName: ctx.name, context: repoContext.render(ctx), level: book.level, knows: book.knows, language: book.language, asks: book.asks });
   } else {
     prompt = prompts.flowPrompt({ request: book.prompt || "the material below", material: book.material, level: book.level, knows: book.knows, language: book.language, web: book.web, asks: book.asks });
@@ -771,7 +771,7 @@ async function sketch(book: schema.Book, provider: types.Provider, signal: Abort
     onActivity,
     check: (raw) => {
       const reply = LeadReply.safeParse(raw);
-      if (!reply.success) return { fatal: ['reply must be {"title","intro","sources","scene"}'] };
+      if (!reply.success) return { fatal: [blocks.shapeProblem('{"title","intro","sources","scene"}', reply.error)] };
       const checked = blocks.checkScene(reply.data.scene, citable(book, reply.data.sources.map((s) => s.id)), book.repo?.root);
       return { value: checked.scene ? { reply: reply.data, scene: checked.scene } : undefined, fatal: checked.fatal };
     },
@@ -822,7 +822,7 @@ async function research(book: schema.Book, provider: types.Provider, signal: Abo
     });
   } else if (book.mode === "repo") {
     onActivity("Scanning the repository, its history and agent sessions");
-    const ctx = repoContext.scan(book.repo!.root);
+    const ctx = await repoContext.scan(book.repo!.root);
     if (ctx.sessions.length) onActivity(`Found ${ctx.sessions.length} coding-agent session(s) in this repo`);
     prompt = prompts.repoResearchPrompt({
       request: book.prompt,
@@ -1113,7 +1113,7 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
       onActivity: (t) => log(book.id, `Ch ${index + 1} · ${t}`),
       check: (raw) => {
         const reply = ChapterReply.safeParse(raw);
-        if (!reply.success) return { fatal: ['reply must be {"summary": "...", "blocks": [...]}'] };
+        if (!reply.success) return { fatal: [blocks.shapeProblem('{"summary": "...", "blocks": [...]}', reply.error)] };
         const n = blocks.normalizeBlocks(reply.data.blocks, ctx);
         const fatal = [...n.fatal, ...chapterProblems(n.blocks, book)];
         return { value: n.blocks.length ? { summary: reply.data.summary, blocks: n.blocks } : undefined, fatal };
@@ -1336,7 +1336,7 @@ async function answer(
       tools: { web: book.web && input.action === "deeper", repoRoot: book.repo?.root },
       check: (raw) => {
         const reply = AskReply.safeParse(raw);
-        if (!reply.success) return { fatal: ['reply must be {"blocks": [...], "followUps": [...]}'] };
+        if (!reply.success) return { fatal: [blocks.shapeProblem('{"blocks": [...], "followUps": [...]}', reply.error)] };
         const n = blocks.normalizeBlocks(reply.data.blocks, ctx);
         const fatal = [...n.fatal];
         if (input.action === "draw" && !n.blocks.some((b) => b.type === "scene")) fatal.push("this answer must include a valid scene block");
@@ -1464,7 +1464,7 @@ export function narrateLead(bookId: string, opts: { provider?: string } = {}): P
       onActivity,
       check: (raw) => {
         const r = NarrateReply.safeParse(raw);
-        if (!r.success) return { fatal: ['reply must be {"title","intro","actors","steps"}'] };
+        if (!r.success) return { fatal: [blocks.shapeProblem('{"title","intro","actors","steps"}', r.error)] };
         const missing = [...stepIds].filter((s) => !r.data.steps.some((x) => x.id === s));
         return { value: r.data, fatal: missing.length > stepIds.size / 2 ? [`narration is missing for steps: ${missing.join(", ")}`] : [] };
       },
@@ -1517,7 +1517,7 @@ export function editLead(bookId: string, instruction: string, opts: { provider?:
       onActivity,
       check: (raw) => {
         const r = z.object({ title: z.string().optional(), intro: z.string().optional(), scene: z.unknown() }).safeParse(raw);
-        if (!r.success) return { fatal: ['reply must be {"title","intro","scene"}'] };
+        if (!r.success) return { fatal: [blocks.shapeProblem('{"title","intro","scene"}', r.error)] };
         const checked = blocks.checkScene(r.data.scene, citable(book), book.repo?.root);
         return { value: checked.scene ? { ...r.data, scene: checked.scene } : undefined, fatal: checked.fatal };
       },

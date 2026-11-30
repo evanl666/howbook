@@ -188,3 +188,16 @@ describe("a Copilot call cut off by a network blip", () => {
     expect(fake.runs()).toBe(2);
   });
 });
+
+describe("telling the model what was wrong with its reply", () => {
+  it("names the fields at fault, or only the shape when there are none", async () => {
+    const z = await import("zod");
+    const parsed = z.object({ title: z.string(), scene: z.object({ id: z.string() }) }).safeParse({ title: 3, scene: {} });
+    expect(parsed.success).toBe(false);
+    const said = blocks.shapeProblem('{"title","scene"}', parsed.error!);
+    expect(said).toContain('reply must be {"title","scene"} (');
+    expect(said).toContain("title:");
+    expect(said).toContain("scene.id:");
+    expect(blocks.shapeProblem("{}", new z.ZodError([]))).toBe("reply must be {}");
+  });
+});

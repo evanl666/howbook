@@ -3,6 +3,7 @@
  * shapes validated, scenes repaired, and repository code copied from the real file.
  */
 import * as crypto from "node:crypto";
+import type * as z from "zod";
 import * as repoTools from "../repoTools";
 import * as scene from "../../shared/scene";
 import * as schema from "../../shared/schema";
@@ -219,4 +220,19 @@ export function checkScene(raw: unknown, sourceIds: Set<string>, repoRoot?: stri
   const n = normalizeBlocks([{ type: "scene", scene: raw }], { sourceIds, repoRoot });
   const block = n.blocks[0];
   return { scene: block?.type === "scene" ? block.scene : undefined, fatal: n.fatal };
+}
+
+/** Field problems named in a shape error; more than this many say little more. */
+const MAX_SHAPE_ISSUES = 4;
+
+/**
+ * Why a reply does not have the expected shape, naming the fields at fault (e.g.
+ * `takeaway: expected string, received array`), so the repair round can fix exactly those.
+ *
+ * @param shape The expected shape, as shown to the model.
+ * @param error The validation error; with no issues only the shape is named.
+ */
+export function shapeProblem(shape: string, error: z.ZodError): string {
+  const issues = error.issues.slice(0, MAX_SHAPE_ISSUES).map((i) => `${i.path.length ? i.path.join(".") : "(reply)"}: ${i.message}`);
+  return `reply must be ${shape}${issues.length ? ` (${issues.join("; ")})` : ""}`;
 }

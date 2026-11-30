@@ -106,7 +106,7 @@ export async function fromPrompt(input: NewFlow): Promise<schema.Flow> {
       onActivity,
       check: (raw) => {
         const reply = FlowReply.safeParse(raw);
-        if (!reply.success) return { fatal: ['reply must be {"title","intro","sources","scene"}'] };
+        if (!reply.success) return { fatal: [blocks.shapeProblem('{"title","intro","sources","scene"}', reply.error)] };
         const checked = checkScene(reply.data.scene, new Set(reply.data.sources.map((s) => s.id)));
         return { value: checked.scene ? { reply: reply.data, scene: checked.scene } : undefined, fatal: checked.fatal };
       },
@@ -193,7 +193,7 @@ export async function narrate(id: string, opts: { provider?: string; level?: sch
       onActivity,
       check: (raw) => {
         const r = NarrateReply.safeParse(raw);
-        if (!r.success) return { fatal: ['reply must be {"title","intro","actors","steps"}'] };
+        if (!r.success) return { fatal: [blocks.shapeProblem('{"title","intro","actors","steps"}', r.error)] };
         const missing = [...stepIds].filter((s) => !r.data.steps.some((x) => x.id === s));
         return { value: r.data, fatal: missing.length > stepIds.size / 2 ? [`narration is missing for steps: ${missing.join(", ")}`] : [] };
       },
@@ -254,7 +254,7 @@ export async function edit(id: string, instruction: string, providerId?: string)
       onActivity,
       check: (raw) => {
         const r = z.object({ title: z.string().optional(), intro: z.string().optional(), scene: z.unknown() }).safeParse(raw);
-        if (!r.success) return { fatal: ['reply must be {"title","intro","scene"}'] };
+        if (!r.success) return { fatal: [blocks.shapeProblem('{"title","intro","scene"}', r.error)] };
         const checked = checkScene(r.data.scene, sourceIds);
         return { value: checked.scene ? { ...r.data, scene: checked.scene } : undefined, fatal: checked.fatal };
       },

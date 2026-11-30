@@ -217,6 +217,12 @@ describe("sessions", () => {
     expect(sessions.renderTranscript(s.stepsList)).toContain("[e1] USER");
   });
 
+  it("lists the same sessions without holding the server, and none from empty homes", async () => {
+    expect(await sessions.listSessionsAsync({ homes, minSteps: 1 })).toEqual(sessions.listSessions({ homes, minSteps: 1 }));
+    const none = { claude: path.join(dir, "none-c"), codex: path.join(dir, "none-x"), copilot: path.join(dir, "none-p") };
+    expect(await sessions.listSessionsAsync({ homes: none })).toEqual([]);
+  });
+
   it("an empty session file has no steps", () => {
     const file = write(path.join(homes.claude, "-tmp-empty", "b.jsonl"), []);
     expect(sessions.parseSession("claude", file).stepsList).toEqual([]);

@@ -156,7 +156,7 @@ export async function refineBlock(bookId: string, input: RefineInput): Promise<s
         tools: { web: book.web && (input.action === "fix" || input.action === "expand"), repoRoot: book.repo?.root },
         check: (raw) => {
           const reply = RefineReply.safeParse(raw);
-          if (!reply.success) return { fatal: ['reply must be {"blocks": [...], "summary": "..."}'] };
+          if (!reply.success) return { fatal: [blocks.shapeProblem('{"blocks": [...], "summary": "..."}', reply.error)] };
           const n = blocks.normalizeBlocks(reply.data.blocks, ctx);
           const fatal = [...n.fatal];
           if (!n.blocks.length) fatal.push("return at least one block");
@@ -242,7 +242,7 @@ export async function reviseChapter(bookId: string, chapterId: string, instructi
         tools: { web: book.web, repoRoot: book.repo?.root },
         check: (raw) => {
           const reply = RefineReply.safeParse(raw);
-          if (!reply.success) return { fatal: ['reply must be {"blocks": [...], "summary": "..."}'] };
+          if (!reply.success) return { fatal: [blocks.shapeProblem('{"blocks": [...], "summary": "..."}', reply.error)] };
           const out: schema.Block[] = [];
           const fatal: string[] = [];
           for (const item of reply.data.blocks) {

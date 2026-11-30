@@ -535,7 +535,7 @@ export function createApp(): hono.Hono {
   });
 
   // Coding-agent sessions on this computer, for walkthroughs.
-  app.get("/api/sessions", (c) => c.json({ sessions: sessions.listSessions({ limit: SESSION_LIST_LIMIT, cwd: c.req.query("cwd") || undefined }) }));
+  app.get("/api/sessions", async (c) => c.json({ sessions: await sessions.listSessionsAsync({ limit: SESSION_LIST_LIMIT, cwd: c.req.query("cwd") || undefined }) }));
 
   app.get("/api/review", (c) => {
     const nowIso = new Date().toISOString();

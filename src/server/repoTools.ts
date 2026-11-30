@@ -6,6 +6,7 @@
 import * as childProcess from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import * as util from "node:util";
 
 /** Listing more files than this costs tokens without helping the model choose. */
 export const MAX_LISTED_FILES = 1500;
@@ -66,6 +67,19 @@ export function listFiles(root: string): string[] {
       .execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 })
       .split("\n")
       .filter(Boolean);
+  } catch {
+    files = [];
+    walk(root, root, files);
+  }
+  return files.filter((f) => !BINARY_EXT.test(f)).slice(0, MAX_LISTED_FILES);
+}
+
+/** `listFiles` without holding the server while git runs. */
+export async function listFilesAsync(root: string): Promise<string[]> {
+  let files: string[];
+  try {
+    const { stdout } = await util.promisify(childProcess.execFile)("git", ["ls-files"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    files = stdout.split("\n").filter(Boolean);
   } catch {
     files = [];
     walk(root, root, files);
