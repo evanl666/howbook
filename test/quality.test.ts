@@ -155,3 +155,36 @@ describe("cleaning model text", () => {
     expect(sceneLib.clipPayload("x".repeat(200), 160)).toHaveLength(160);
   });
 });
+
+describe("a Copilot call cut off by a network blip", () => {
+  /** A fake `copilot` that says nothing on its first run and answers on later ones. */
+  const fakeCopilot = async (answerOn: number) => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "howbook-fake-copilot-"));
+    const bin = path.join(dir, "copilot");
+    const count = path.join(dir, "count");
+    const answer = JSON.stringify({ type: "assistant.message", data: { content: '{"ok":true}', phase: "final_answer" } });
+    fs.writeFileSync(bin, `#!/bin/sh\nn=$(cat "${count}" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "${count}"\n[ "$n" -ge ${answerOn} ] && echo '${answer}'\nexit 0\n`, { mode: 0o755 });
+    return { bin, runs: () => Number(fs.readFileSync(count, "utf8")) };
+  };
+
+  it("retries once and returns the answer", async () => {
+    const cli = await import("../src/server/providers/cli");
+    const fake = await fakeCopilot(2);
+    const provider = new cli.CopilotCliProvider(fake.bin);
+    provider.retryDelayMs = 0;
+    expect((await provider.complete({ system: "s", prompt: "p" })).text).toBe('{"ok":true}');
+    expect(fake.runs()).toBe(2);
+  });
+
+  it("gives up after one retry", async () => {
+    const cli = await import("../src/server/providers/cli");
+    const fake = await fakeCopilot(99);
+    const provider = new cli.CopilotCliProvider(fake.bin);
+    provider.retryDelayMs = 0;
+    await expect(provider.complete({ system: "s", prompt: "p" })).rejects.toThrow("exit code 0");
+    expect(fake.runs()).toBe(2);
+  });
+});

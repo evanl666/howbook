@@ -373,10 +373,25 @@ export function copilotOutcome(events: Array<Record<string, unknown>>): CopilotR
   return out;
 }
 
+/**
+ * A CLI that exits cleanly with no answer and no error of its own was cut off (a network blip):
+ * one retry recovers it. More would hide a real outage behind minutes of waiting.
+ */
+export const EMPTY_ANSWER_RETRIES = 1;
+/** Pause before that retry, so a brief outage has passed. */
+export const EMPTY_ANSWER_RETRY_DELAY_MS = 5_000;
+
+/** Whether a run ended the way a dropped connection ends it: exit 0, nothing said, nobody stopped it. */
+export function droppedAnswer(result: RunResult, ownError?: string): boolean {
+  return result.code === 0 && !result.timedOut && !result.aborted && !ownError && !result.stderr.trim();
+}
+
 export class CopilotCliProvider implements types.Provider {
   id = "copilot-cli" as const;
   label = "GitHub Copilot (signed-in CLI)";
   webSearch = true;
+  /** Pause before retrying a dropped answer; tests set it to 0. */
+  retryDelayMs = EMPTY_ANSWER_RETRY_DELAY_MS;
 
   constructor(
     private bin = process.env.HOWBOOK_COPILOT_BIN ?? "copilot",
@@ -388,7 +403,7 @@ export class CopilotCliProvider implements types.Provider {
     return checkVersion(this.bin);
   }
 
-  async complete(options: types.CompleteOptions): Promise<types.CompleteResult> {
+  async complete(options: types.CompleteOptions, retries = EMPTY_ANSWER_RETRIES): Promise<types.CompleteResult> {
     const tools: string[] = [];
     if (options.tools?.web) tools.push("web_search", "web_fetch");
     if (options.tools?.repoRoot) tools.push("view", "grep", "glob");
@@ -450,7 +465,14 @@ export class CopilotCliProvider implements types.Provider {
       if (outcome.sessionId && /^[\w-]+$/.test(outcome.sessionId)) {
         fs.rmSync(path.join(this.home, "session-state", outcome.sessionId), { recursive: true, force: true });
       }
-      if (outcome.text === undefined) throw new types.ProviderError(failureDetail("GitHub Copilot", result, outcome.error));
+      if (outcome.text === undefined) {
+        if (retries > 0 && droppedAnswer(result, outcome.error) && !options.signal?.aborted) {
+          fs.rmSync(scratch, { recursive: true, force: true });
+          await new Promise((r) => setTimeout(r, this.retryDelayMs));
+          return this.complete(options, retries - 1);
+        }
+        throw new types.ProviderError(failureDetail("GitHub Copilot", result, outcome.error));
+      }
       return { text: outcome.text, costUsd: 0 };
     } finally {
       fs.rmSync(scratch, { recursive: true, force: true });
