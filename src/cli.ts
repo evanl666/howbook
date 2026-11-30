@@ -6,6 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as util from "node:util";
 import * as exporter from "./server/export";
+import * as share from "./server/share";
 import * as server from "./server/index";
 import * as store from "./server/store";
 
@@ -24,7 +25,7 @@ Usage
   howbook text notes.md ["focus"]      your own text
   howbook flow --mermaid diagram.mmd   animate a Mermaid diagram (no AI needed)
   howbook flow --trace session.har     replay a real request (HAR / OpenTelemetry / Jaeger JSON)
-  howbook export <id> [-o file]        save a book or diagram as one HTML file
+  howbook export <id> [-o file]        save a book or diagram as one HTML file to share
 
 Options
   --full         write the whole book now (default: the opening diagram; grow it in the app)
@@ -160,7 +161,8 @@ async function main(): Promise<number> {
     const book = id.startsWith("flow-") ? undefined : store.get(id);
     const flow = book ? undefined : store.flows.get(id);
     if (!book && !flow) throw new Error(`Nothing with id ${id}.`);
-    const html = book ? exporter.exportHtml({ kind: "book", book }) : exporter.exportHtml({ kind: "flow", flow: flow! });
+    // The same private-by-default export as Share: no notes, tags, questions, local paths or keys.
+    const html = book ? share.shareHtml(book) : exporter.exportHtml({ kind: "flow", flow: share.shareableFlow(flow!) });
     const out = values.output ?? exporter.fileName(book?.title ?? flow!.title);
     fs.writeFileSync(out, html);
     console.log(path.resolve(out));

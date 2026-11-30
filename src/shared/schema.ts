@@ -320,6 +320,18 @@ export interface SessionListItem {
   bytes: number;
 }
 
+/** A book's share link: a secret gist on the reader's GitHub, read by the hosted viewer. */
+export const Published = z.object({
+  gistId: z.string(),
+  owner: z.string(),
+  /** The link to give out: the viewer, with the gist named after "#". */
+  url: z.string(),
+  gistUrl: z.string(),
+  at: z.string(),
+  includes: z.object({ notes: z.boolean(), tags: z.boolean(), threads: z.boolean(), excerpts: z.boolean() }),
+});
+export type Published = z.infer<typeof Published>;
+
 export const Book = z.object({
   id: z.string(),
   schemaVersion: z.literal(1),
@@ -368,6 +380,10 @@ export const Book = z.object({
   versions: z.array(Version).default([]),
   revising: z.array(Revising).default([]),
   costUsd: z.number().default(0),
+  /** Set while the book has a share link; unpublishing clears it. */
+  published: Published.optional(),
+  /** A copy imported from someone's shared file or link. */
+  imported: z.object({ at: z.string(), link: z.string().optional() }).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
