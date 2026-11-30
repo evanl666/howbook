@@ -87,6 +87,8 @@ describe("checking a plan and a chapter before they are used", () => {
     expect(generate.planProblems(plan(2, "lang: Go"), code)[0]).toContain("fixes no files");
     expect(generate.planProblems(plan(2, "lang: Go\nfile limiter.go: chapter 1; type Limiter interface { Decide(key string) Decision }"), code)).toEqual([]);
     expect(generate.planProblems(plan(2, "lang: Go"), { mode: "topic", asks: { code: false } })).toEqual([]);
+    const sources = [{ id: "s1", title: "RFC 6750: OAuth 2.0 ****** Usage" }];
+    expect(generate.planProblems({ ...plan(1, "lang: Go"), sources }, { mode: "topic" }).join()).toContain("masked");
   });
 
   it("writes the bible as lines whatever shape the model gives it", () => {

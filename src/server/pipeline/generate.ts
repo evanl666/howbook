@@ -922,7 +922,7 @@ const BIBLE_FILE = /^\s*file\s+\S+\s*:/im;
  *
  * @returns Problems to fix; empty when the plan honours them.
  */
-export function planProblems(plan: Pick<Plan, "chapters" | "bible">, book: Pick<schema.Book, "asks" | "mode">): string[] {
+export function planProblems(plan: Pick<Plan, "chapters" | "bible"> & Partial<Pick<Plan, "sources">>, book: Pick<schema.Book, "asks" | "mode">): string[] {
   const out: string[] = [];
   const asked = book.asks?.chapters;
   if (asked && plan.chapters.length !== asked) out.push(`the reader asked for ${asked} chapter(s); the plan has ${plan.chapters.length}`);
@@ -931,6 +931,8 @@ export function planProblems(plan: Pick<Plan, "chapters" | "bible">, book: Pick<
   if ((book.mode === "topic" || book.mode === "text") && !bible) out.push('"bible" is missing: list the book\'s fixed facts as key: value lines');
   // Chapters of a code book are written at once; without the files fixed up front they disagree.
   else if (book.mode === "topic" && book.asks?.code && !BIBLE_FILE.test(bible)) out.push('the book builds code but the "bible" fixes no files: add one line per file, "file <path>: chapter N; <what it exports, with signatures>"');
+  const masked = maskedProblem([bible, ...(plan.sources ?? []).map((s) => `${s.title}\n${s.excerpt ?? ""}`)].join("\n"));
+  if (masked) out.push(`${masked} (for a source's title, write "Bearer-token" with a hyphen)`);
   return out;
 }
 
