@@ -933,6 +933,12 @@ function isReaderMaterial(s: IncomingSource, own: schema.Source): boolean {
  *
  * @returns How the incoming ids map to the book's ids; apply it with `renameCites`.
  */
+/** Orders sources as a reader looks them up: the reader's own material first, then s1, s2, ... by number. */
+export function bySourceId(a: schema.Source, b: schema.Source): number {
+  const rank = (s: schema.Source) => (s.id === READER_SOURCE ? -1 : Number(/^s(\d+)$/.exec(s.id)?.[1] ?? Number.MAX_SAFE_INTEGER));
+  return rank(a) - rank(b) || a.id.localeCompare(b.id);
+}
+
 export function mergeSources(b: schema.Book, incoming: IncomingSource[], fallback: schema.Source["kind"]): Map<string, string> {
   const map = new Map<string, string>();
   const byUrl = new Map(b.sources.filter((s) => s.url).map((s) => [sameUrl(s.url!), s.id]));
@@ -963,6 +969,7 @@ export function mergeSources(b: schema.Book, incoming: IncomingSource[], fallbac
     if (s.url) byUrl.set(sameUrl(s.url), id);
     b.sources.push({ id, title: s.title, url: s.url ?? undefined, publisher: s.publisher ?? undefined, excerpt: s.excerpt ?? undefined, kind: sourceKind(s.kind, fallback) });
   }
+  b.sources.sort(bySourceId);
   return map;
 }
 

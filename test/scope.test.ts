@@ -67,7 +67,7 @@ describe("merging sources from calls that number them independently", () => {
     const b = book();
     const map = generate.mergeSources(b, [{ id: "s1", title: "Plan C", url: "https://c.example" }, { id: "s2", title: "Same as B", url: "http://www.b.example/y" }, { id: "s3", title: "Plan D", url: "https://d.example" }], "web");
     expect(Object.fromEntries(map)).toEqual({ s1: "s4", s2: "s2", s3: "s3" });
-    expect(b.sources.map((s: any) => `${s.id}:${s.title}`)).toEqual(["s1:Overview A", "s2:Overview B", "s4:Plan C", "s3:Plan D"]);
+    expect(b.sources.map((s: any) => `${s.id}:${s.title}`)).toEqual(["s1:Overview A", "s2:Overview B", "s3:Plan D", "s4:Plan C"]);
     const cited = generate.renameCites({ md: "Hashes [s1][s3], see [s2].", refs: [{ type: "source", sourceId: "s1" }] }, map);
     expect(cited).toEqual({ md: "Hashes [s4][s3], see [s2].", refs: [{ type: "source", sourceId: "s4" }] });
   });

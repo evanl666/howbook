@@ -103,7 +103,7 @@ export function asksLine(asks?: Asks): string {
   if (!asks) return "";
   const out: string[] = [];
   if (asks.focus?.trim()) out.push(`They asked to focus on: ${asks.focus.trim()}. Spend most of the book on that; cover anything else only as far as the focus needs it.`);
-  if (asks.code) out.push("They asked for code: show real, runnable code (complete enough to run or paste), not pseudo-code.");
+  if (asks.code) out.push("They asked for code: show real, runnable code (complete enough to run or paste), not pseudo-code. Across chapters build one program: keep the same language, package, file names and identifiers, extend earlier code instead of starting over, and say which file each block goes in; when they build something, the last chapter shows it assembled and running.");
   if (asks.short) out.push("They asked for something short: keep only the essentials, no side topics.");
   return out.length ? `\nTHE READER ASKED: ${out.join(" ")}` : "";
 }
@@ -142,7 +142,7 @@ Rules:
 - Every step shows something new. Merge near-identical steps (the same message to several replicas or partitions, a retry that changes nothing) into one step that says how many. Never pad the path to reach a step count.
 - Numbers, names and ids in payloads, state and narration agree with each other and with the text around the scene.
 - state: what changes inside an actor because of this step (a row written, a cache filled, a key derived). Use it; it makes the scene feel alive.
-- refs: cite the source ids (or code lines) that back the step. If nothing backs it, set "inferred": true. A code ref names the lines of the function that does the step ({"type":"code","file":"path","startLine":N,"endLine":M}), not the whole file.
+- refs: cite the source ids (or code lines) that back the step. If nothing backs it, set "inferred": true. A step of the worked example that only applies a cited mechanism to the example's made-up values is backed by that source: cite it, do not mark it inferred. Keep "inferred" for claims no source states (a reason, a motive, what probably happened), so it stays a signal. A code ref names the lines of the function that does the step ({"type":"code","file":"path","startLine":N,"endLine":M}), not the whole file.
 - branches: add 1 or 2 realistic alternative paths when they teach something (error, cache miss, retry, timeout, expired token, resumed session). forkAfter is a main step id; rejoinAt (optional) is a later main step id where the branch returns to the main path; omit rejoinAt if the branch ends the story.
 - All step ids are unique across the main path and all branches. Every from/to/state actor must be an actor id.`;
 
@@ -169,7 +169,7 @@ export function topicResearchPrompt(args: {
   asks?: Asks;
 }): string {
   const material = args.userText
-    ? `\nThe reader gave this material. Treat it as the primary source (id "u1"); ${args.web ? "use web research to check and extend it" : "do not add outside facts beyond common knowledge"}.\n<material>\n${args.userText}\n</material>\n`
+    ? `\nThe reader gave this material. Treat it as the primary source (id "u1"); ${args.web ? "use web research to check and extend it" : "do not add outside facts beyond common knowledge"}. The book teaches this material: its chapters follow the material's own main ideas, in its order, and between them cover all of them; outside sources explain, check or update it and never replace its subject with a neighbouring one.\n<material>\n${args.userText}\n</material>\n`
     : "";
   return `The reader wants to understand: ${args.request}
 ${readerLine(args.level, args.knows, args.language, args.asks)}
