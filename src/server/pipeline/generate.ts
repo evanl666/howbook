@@ -148,7 +148,8 @@ const NarrateReply = z.object({
     .min(1),
 });
 
-const ChapterReply = z.object({ summary: z.string().default(""), blocks: z.unknown() });
+const NewSource = z.object({ id: z.coerce.string(), title: z.coerce.string(), url: z.string().nullish(), publisher: z.string().nullish() });
+const ChapterReply = z.object({ summary: z.string().default(""), blocks: z.unknown(), sources: z.array(NewSource).catch([]).default([]) });
 const AskReply = z.object({ blocks: z.unknown(), followUps: z.array(z.coerce.string()).default([]) });
 
 interface JsonCall<T> {
@@ -777,7 +778,7 @@ async function sketch(book: schema.Book, provider: types.Provider, signal: Abort
     const ctx = await repoContext.scan(book.repo!.root);
     prompt = prompts.repoSketchPrompt({ request: book.prompt, repoName: ctx.name, context: repoContext.render(ctx), level: book.level, knows: book.knows, language: book.language, asks: book.asks });
   } else {
-    prompt = prompts.flowPrompt({ request: book.prompt || "the material below", material: book.material, level: book.level, knows: book.knows, language: book.language, web: book.web, asks: book.asks });
+    prompt = prompts.flowPrompt({ request: book.prompt || "the material below", material: book.material, level: book.level, knows: book.knows, language: book.language, web: book.web, asks: book.asks, opensBook: book.depth === "full" });
   }
   onActivity(book.mode === "session" ? "Finding the key moves" : book.mode === "repo" ? "Reading the code" : book.web ? "Checking the facts" : "Drawing the diagram");
   const { value, costUsd } = await callJson<{ reply: z.infer<typeof LeadReply>; scene: schema.Scene }>({
@@ -807,11 +808,38 @@ async function sketch(book: schema.Book, provider: types.Provider, signal: Abort
 }
 
 export function sourcesText(sources: schema.Source[], only?: string[]): string {
-  const pick = only?.length ? sources.filter((s) => only.includes(s.id)) : sources;
-  const list = pick.length ? pick : sources;
-  return list
-    .map((s) => `[${s.id}] ${s.title}${s.url ? ` <${s.url}>` : ""}${s.publisher ? ` (${s.publisher})` : ""}${s.excerpt ? `\n    ${s.excerpt.replace(/\s+/g, " ")}` : ""}`)
-    .join("\n") || "(no sources; mark scene steps inferred)";
+  const line = (s: schema.Source, excerpt: boolean) =>
+    `[${s.id}] ${s.title}${s.url ? ` <${s.url}>` : ""}${s.publisher ? ` (${s.publisher})` : ""}${excerpt && s.excerpt ? `\n    ${s.excerpt.replace(/\s+/g, " ")}` : ""}`;
+  const main = only?.length ? sources.filter((s) => only.includes(s.id)) : [];
+  if (!main.length) return sources.map((s) => line(s, true)).join("\n") || "(no sources; mark scene steps inferred)";
+  // The chapter's main sources in full; the rest of the book's list by title, so a page the chapter
+  // also uses is cited by its own id instead of being given another one.
+  const rest = sources.filter((s) => !main.includes(s));
+  return [...main.map((s) => line(s, true)), ...(rest.length ? ["Also in this book:", ...rest.map((s) => line(s, false))] : [])].join("\n");
+}
+
+/**
+ * Where a chapter gave a listed source id to another page: a markdown link sitting next to a
+ * citation whose source has a different URL ("[s11] [Challenge Types](https://...)").
+ *
+ * @returns One line per mislabelled citation, for the repair round; empty when all agree.
+ */
+export function mislabelledCites(blockList: schema.Block[], sources: schema.Source[]): string[] {
+  const urlOf = new Map(sources.filter((x) => x.url).map((x) => [x.id, sameUrl(x.url!)]));
+  const out = new Set<string>();
+  const link = String.raw`\[[^\]\n]{1,200}\]\((https?:[^)\s]+)\)`;
+  const patterns = [new RegExp(String.raw`\[(s\d+)\][^\[\n]{0,40}?${link}`, "g"), new RegExp(String.raw`${link}[^\[\n]{0,10}?\[(s\d+)\]`, "g")];
+  for (const b of blockList) {
+    const text = b.type === "markdown" ? b.md : b.type === "callout" ? b.md : "";
+    for (const [i, re] of patterns.entries()) {
+      for (const m of text.matchAll(re)) {
+        const [id, url] = i === 0 ? [m[1]!, m[2]!] : [m[2]!, m[1]!];
+        const known = urlOf.get(id);
+        if (known && known !== sameUrl(url)) out.add(`[${id}] is "${sources.find((x) => x.id === id)!.title}", not ${url}: cite a page that is not in the list under a new id (n1, n2, ...) in "sources".`);
+      }
+    }
+  }
+  return [...out];
 }
 
 function sourceKind(kind: string | null | undefined, fallback: schema.Source["kind"]): schema.Source["kind"] {
@@ -969,7 +997,8 @@ export function mergeSources(b: schema.Book, incoming: IncomingSource[], fallbac
       map.set(s.id, known);
       continue;
     }
-    const id = taken.has(s.id) ? nextId() : s.id;
+    // Pages a chapter adds come as n1, n2, ...: they join the book's s-numbering.
+    const id = taken.has(s.id) || !/^s\d+$/.test(s.id) ? nextId() : s.id;
     taken.add(id);
     map.set(s.id, id);
     if (s.url) byUrl.set(sameUrl(s.url), id);
@@ -983,8 +1012,8 @@ export function mergeSources(b: schema.Book, incoming: IncomingSource[], fallbac
 export function renameCites<T>(value: T, map: Map<string, string>): T {
   if (![...map].some(([from, to]) => from !== to)) return value;
   const json = JSON.stringify(value)
-    .replace(/\[([su]\d+)\]/g, (m, id: string) => (map.has(id) ? `[${map.get(id)}]` : m))
-    .replace(/"sourceId":"([su]\d+)"/g, (m, id: string) => (map.has(id) ? `"sourceId":"${map.get(id)}"` : m));
+    .replace(/\[([sun]\d+)\]/g, (m, id: string) => (map.has(id) ? `[${map.get(id)}]` : m))
+    .replace(/"sourceId":"([sun]\d+)"/g, (m, id: string) => (map.has(id) ? `"sourceId":"${map.get(id)}"` : m));
   return JSON.parse(json) as T;
 }
 
@@ -1120,7 +1149,7 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
     const material = book.session
       ? `\n\nSESSION TRANSCRIPT:\n${transcript(book, CHAPTER_TRANSCRIPT_CHARS)}`
       : book.material ? `\n\nTHE READER'S TEXT [u1]:\n${book.material}` : "";
-    const { value, costUsd } = await callJson<{ summary: string; blocks: schema.Block[] }>({
+    const { value, costUsd } = await callJson<{ summary: string; blocks: schema.Block[]; sources: z.infer<typeof NewSource>[] }>({
       provider,
       prompt: prompts.chapterPrompt({
         bookTitle: book.title,
@@ -1144,10 +1173,11 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
       onActivity: (t) => log(book.id, `Ch ${index + 1} · ${t}`),
       check: (raw) => {
         const reply = ChapterReply.safeParse(raw);
-        if (!reply.success) return { fatal: [blocks.shapeProblem('{"summary": "...", "blocks": [...]}', reply.error)] };
-        const n = blocks.normalizeBlocks(reply.data.blocks, ctx);
-        const fatal = [...n.fatal, ...chapterProblems(n.blocks, book)];
-        return { value: n.blocks.length ? { summary: reply.data.summary, blocks: n.blocks } : undefined, fatal };
+        if (!reply.success) return { fatal: [blocks.shapeProblem('{"summary": "...", "blocks": [...], "sources": [...]}', reply.error)] };
+        const added = reply.data.sources.filter((x) => /^n\d+$/.test(x.id));
+        const n = blocks.normalizeBlocks(reply.data.blocks, { ...ctx, sourceIds: new Set([...ctx.sourceIds, ...added.map((x) => x.id)]) });
+        const fatal = [...n.fatal, ...chapterProblems(n.blocks, book), ...mislabelledCites(n.blocks, store.get(book.id)?.sources ?? book.sources)];
+        return { value: n.blocks.length ? { summary: reply.data.summary, blocks: n.blocks, sources: added } : undefined, fatal };
       },
     });
     store.update(book.id, (b) => {
@@ -1155,7 +1185,7 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
       if (c) {
         c.status = "done";
         c.summary = value.summary;
-        c.blocks = value.blocks;
+        c.blocks = renameCites(value.blocks, mergeSources(b, value.sources, "web"));
       }
       keepCitedSteps(b, value.blocks);
       b.costUsd += costUsd;

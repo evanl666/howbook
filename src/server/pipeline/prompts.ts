@@ -262,6 +262,7 @@ ${args.chapter}
 
 SOURCES you may cite (cite as [s1] in markdown, and in scene step refs):
 ${args.sources}
+Each id names exactly one page. To cite a page that is not listed (one you read now), add it to "sources" in your reply with a new id n1, n2, ... and cite it as [n1]; never give a listed id to another page. Do not end the chapter with a list of references: the book has one.
 ${args.session ? `\nThis book is a walkthrough of a ${args.session} session; the SOURCES above include its transcript.\n${SESSION_RULES}\n` : ""}${args.repo ? "\nThis book is about a code repository. Read the files you need with your tools before writing. Code refs and file paths must be exact (real file, real line numbers you have read). Prefer showing real code with a ref over illustrations.\n" : ""}
 ${args.broad ? broadChapterRules(args.chapterIndex, args.guide) : `Write the chapter: ${args.asks?.short ? "500 to 1000" : "900 to 1800"} words of markdown in total, plus at least one scene (two if the chapter covers two processes), one or two callouts, and exactly one quiz at the end. Interleave: introduce with markdown, then the scene right where the process is described, then markdown that unpacks what the reader just watched.${args.guide ? ` It is step ${args.chapterIndex + 1} of a guide: give the work as numbered actions, starting from exactly what the previous step left.` : ""}`}
 ${args.asks?.code ? "The reader asked for code: this chapter must include at least one code block with real, runnable code for what it teaches.\n" : ""}
@@ -269,7 +270,7 @@ ${BLOCK_RULES}
 
 ${SCENE_RULES}
 
-Return JSON: {"summary":"two sentences: what this chapter explains","blocks":[ ... ]}`;
+Return JSON: {"summary":"two sentences: what this chapter explains","blocks":[ ... ],"sources":[{"id":"n1","title":"...","url":"https://..."}]}  (sources: only pages you add; [] when none)`;
 }
 
 /** Writing rules for a chapter of a broad book: the depth of a good engineering book chapter. */
@@ -366,7 +367,7 @@ Return the corrected, complete JSON object only.`;
 }
 
 /** One standalone animated diagram: the lead of a quick book, or a legacy Flow. */
-export function flowPrompt(args: { request: string; material?: string; level: schema.Level; knows: string; language: string; web: boolean; asks?: Asks }): string {
+export function flowPrompt(args: { request: string; material?: string; level: schema.Level; knows: string; language: string; web: boolean; asks?: Asks; opensBook?: boolean }): string {
   const material = args.material
     ? `\nThe reader gave this material. It is the primary source (id "u1"); base the diagram on it${args.web ? " and check it on the web" : ""}.\n<material>\n${args.material}\n</material>\n`
     : "";
@@ -375,7 +376,7 @@ ${readerLine(args.level, args.knows, args.language, args.asks)}
 ${material}
 ${args.web ? "First check the facts on the web (official docs, specs, well-known engineering posts); read 3 to 8 sources. " : ""}Then design ONE excellent scene that shows the process end to end, with a concrete running example, and 1 or 2 branches for the most instructive alternative paths (failure, cache miss, retry...).
 The narration must teach: each step says what happens and why. Payloads must be concrete and realistic.
-
+${args.opensBook ? "This diagram opens a book whose chapters teach each part in detail: show the big picture, one step per stage, and leave commands, config files and code to the chapters (a payload names what travels, not a whole file).\n" : ""}
 ${SCENE_RULES}
 
 Return JSON:

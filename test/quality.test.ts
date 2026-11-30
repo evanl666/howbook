@@ -214,3 +214,36 @@ describe("a focus that only restates the request", () => {
     expect(b.asks?.focus).toBeUndefined();
   });
 });
+
+describe("sources a chapter reads on its own", () => {
+  const sources: schema.Source[] = [
+    { id: "s1", title: "Certbot User Guide", url: "https://eff-certbot.readthedocs.io/en/stable/using.html", kind: "web" },
+    { id: "s2", title: "Node.js Docker image", url: "https://github.com/nodejs/docker-node", kind: "web" },
+  ];
+  const md = (text: string): schema.Block => ({ id: "md-1", type: "markdown", md: text }) as schema.Block;
+
+  it("flags a listed id given to another page, in either order, and nothing else", () => {
+    expect(generate.mislabelledCites([md("Port 80 must be open. [s2] [Challenge Types](https://letsencrypt.org/docs/challenge-types/)")], sources)).toHaveLength(1);
+    expect(generate.mislabelledCites([md("See [Challenge Types](https://letsencrypt.org/docs/challenge-types/) [s1].")], sources)[0]).toContain("[s1]");
+    expect(generate.mislabelledCites([md("Run as `node`. [s2] [docker-node](https://github.com/nodejs/docker-node/)")], sources)).toEqual([]);
+    expect(generate.mislabelledCites([md("Plain text [s1].")], sources)).toEqual([]);
+    expect(generate.mislabelledCites([], sources)).toEqual([]);
+  });
+
+  it("numbers a page a chapter adds after the book's sources and rewrites its citations", () => {
+    const b = { sources: [...sources] } as schema.Book;
+    const map = generate.mergeSources(b, [{ id: "n1", title: "Challenge Types", url: "https://letsencrypt.org/docs/challenge-types/" }], "web");
+    expect(map.get("n1")).toBe("s3");
+    expect(generate.renameCites({ md: "Open port 80 [n1]." }, map)).toEqual({ md: "Open port 80 [s3]." });
+    expect(b.sources.map((x) => x.id)).toEqual(["s1", "s2", "s3"]);
+  });
+
+  it("shows a chapter its main sources in full and the rest of the book's by title", () => {
+    const text = generate.sourcesText([{ ...sources[0]!, excerpt: "HTTP-01 needs port 80" }, { ...sources[1]!, excerpt: "USER node" }], ["s2"]);
+    expect(text.indexOf("[s2]")).toBeLessThan(text.indexOf("Also in this book:"));
+    expect(text).toContain("USER node");
+    expect(text).toContain("[s1] Certbot User Guide");
+    expect(text).not.toContain("HTTP-01 needs port 80");
+    expect(generate.sourcesText([], ["s1"])).toContain("no sources");
+  });
+});

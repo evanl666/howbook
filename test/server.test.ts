@@ -496,6 +496,26 @@ describe("keeping a knowledge base (bug bash regressions)", () => {
     expect(book.progress.some((p: any) => p.text.startsWith("Skipped the overview diagram"))).toBe(true);
   });
 
+  it("adds a page a chapter read to the book's sources under the next id", async () => {
+    const original = mockProvider.complete.bind(mockProvider);
+    const spy = vi.spyOn(mockProvider, "complete").mockImplementation(async (o: Opts) => {
+      const r = await original(o);
+      if (!o.prompt.includes("You are writing chapter 1 of")) return r;
+      const reply = JSON.parse(r.text);
+      reply.blocks.unshift({ type: "markdown", md: "Crawlers obey robots.txt [n1]." });
+      reply.sources = [{ id: "n1", title: "RFC 9309", url: "https://www.rfc-editor.org/rfc/rfc9309" }];
+      return { ...r, text: JSON.stringify(reply) };
+    });
+    try {
+      const book = await ready(await newBook("teach me how to build a search engine"));
+      const added = book.sources.find((s: any) => s.url === "https://www.rfc-editor.org/rfc/rfc9309");
+      expect(added.id).toMatch(/^s\d+$/);
+      expect(chaptersOf(book)[0].blocks[0].md).toBe(`Crawlers obey robots.txt [${added.id}].`);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("tries a chapter that timed out once more, but not one stopped by a usage limit", async () => {
     const original = mockProvider.complete.bind(mockProvider);
     let timeouts = 0;
