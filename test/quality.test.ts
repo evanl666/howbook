@@ -201,3 +201,16 @@ describe("telling the model what was wrong with its reply", () => {
     expect(blocks.shapeProblem("{}", new z.ZodError([]))).toBe("reply must be {}");
   });
 });
+
+describe("a focus that only restates the request", () => {
+  const request = "给完全没有基础的新手讲讲大语言模型是怎么训练出来的，要通俗易懂";
+
+  it("is dropped, while a real focus is kept", () => {
+    expect(generate.restates("大语言模型是怎么训练出来的，要通俗易懂", request)).toBe(true);
+    expect(generate.restates("VACUUM and transaction ID wraparound", "Explain how Postgres MVCC works for an expert audience. Focus on VACUUM and transaction ID wraparound.")).toBe(false);
+    expect(generate.restates("", request)).toBe(false);
+    const b = topicBook({ prompt: request });
+    generate.applyIntent(b, { focus: "大语言模型是怎么训练出来的，要通俗易懂" }, { depth: false, length: false });
+    expect(b.asks?.focus).toBeUndefined();
+  });
+});

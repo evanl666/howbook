@@ -428,7 +428,7 @@ Read what they ask for. Reply with JSON only, no research, at once:
   "chapters": a number or null: only when they ask for a chapter count ("no more than 3 chapters" is 3),
   "short": true or false: they ask for something short, brief or just the essentials,
   "code": true or false: they ask for code or an implementation,
-  "focus": "what they ask to focus on, in their words, or an empty string"
+  "focus": "the parts of a larger subject they single out (\"focus on VACUUM\", \"especially leader election\", 重点讲…), in their words; an empty string when the request is simply its subject. Never restate the request here"
 }`;
 }
 

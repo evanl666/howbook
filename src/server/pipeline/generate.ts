@@ -408,11 +408,22 @@ export function applyIntent(b: schema.Book, reply: IntentReply, fixed: { depth: 
   if (reply.chapters) asks.chapters = reply.chapters;
   if (reply.short) asks.short = true;
   if (reply.code) asks.code = true;
-  if (reply.focus?.trim()) asks.focus = reply.focus.trim();
+  if (reply.focus?.trim() && !restates(reply.focus, b.prompt)) asks.focus = reply.focus.trim();
   b.asks = asksOf(asks);
   if (!fixed.length && b.asks?.short) b.length = "short";
   const after = describeIntent(b);
   return after === before ? "" : after;
+}
+
+/** A focus this close to the request's length is the request itself, not a part of it singled out. */
+const FOCUS_RESTATES_SHARE = 0.6;
+
+/** Whether a focus the model read is only the request said again. */
+export function restates(focus: string, request: string): boolean {
+  const key = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  const f = key(focus);
+  const r = key(request);
+  return f.length > 0 && r.includes(f.slice(0, Math.min(f.length, 12))) && f.length >= FOCUS_RESTATES_SHARE * r.length;
 }
 
 /** One line on how the request was read, for the progress feed. */
