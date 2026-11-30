@@ -1393,10 +1393,11 @@ export function chapterProblems(written: schema.Block[], book: Pick<schema.Book,
   if (!written.some((b) => b.type === "scene")) out.push("the chapter needs at least one valid scene block");
   if (book.asks?.code && !written.some((b) => b.type === "code")) out.push("the reader asked for code: add at least one code block with real, runnable code");
   const prose = written.map((b) => (b.type === "markdown" ? b.md : b.type === "callout" ? b.md : b.type === "scene" ? (b.scene?.steps ?? []).map((st) => st.narration).join("\n") : ""));
-  const masked = prose.join("\n").match(MASKED_TEXT);
+  const code = written.map((b) => (b.type === "code" ? b.code : ""));
+  const masked = [...prose, ...code].join("\n").match(MASKED_TEXT);
   const meta = prose.join("\n").match(META_TALK) ?? [];
   if (meta.length > META_TALK_ALLOWED) out.push(`remove the sentences about your own sourcing or method (${[...new Set(meta.map((m) => m.toLowerCase()))].slice(0, 4).map((m) => `"${m}"`).join(", ")}): state the facts; put "probably" inside a sentence whose claim is uncertain`);
-  if (masked) out.push(`text was cut where it reads "${masked[0].trim()}" (a credential-like phrase was masked): rephrase that sentence without a token, password or auth header value (write $API_TOKEN)`);
+  if (masked) out.push(`text was cut where it reads "${masked[0].trim()}" (a credential-like phrase was masked): rephrase it without a token, password or auth header value: never write Bearer followed by a value; in curl use --oauth2-bearer "$API_TOKEN", in code "Bearer " + token`);
   if (book.broad) {
     const sections = written.filter((b) => b.type === "markdown").reduce((n, b) => n + (b.md.match(/^###\s/gm)?.length ?? 0), 0);
     if (sections < MIN_BROAD_SECTIONS) out.push(`a chapter of this book needs ${MIN_BROAD_SECTIONS} or more ### sections; it has ${sections}`);

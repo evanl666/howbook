@@ -336,6 +336,8 @@ describe("second-round chapter fixes", () => {
     const scene = { id: "sc", type: "scene", scene: { id: "x", title: "t", layout: "sequence", actors: [], steps: [] } } as unknown as schema.Block;
     expect(generate.chapterProblems([scene, md("Send the header ****** to the gateway.")], {}).join()).toContain("masked");
     expect(generate.chapterProblems([scene, md("A **bold** word.")], {})).toEqual([]);
+    const curl = { id: "k", type: "code", lang: "bash", code: 'curl -H "Authorization: ******" http://x' } as schema.Block;
+    expect(generate.chapterProblems([scene, curl], {}).join()).toContain("--oauth2-bearer");
   });
 
   it("shows chapters the opening diagram's steps, and nothing when there is none", () => {

@@ -172,7 +172,7 @@ const BLOCK_RULES = `BLOCKS a chapter is made of (in reading order):
 - {"type":"markdown","md":"..."}  GitHub markdown. Use ### and #### headings inside a chapter (never # or ##). Cite sources inline as [s1] or [s1][s3] right after the claim they back.
 - {"type":"scene","scene":{...}}  see SCENES.
 - {"type":"callout","tone":"insight"|"warning"|"tip"|"story","title":"...","md":"..."}  for the one idea to remember, a common mistake, a practical tip, or a short history/backstory.
-- {"type":"code","lang":"python","code":"...","caption":"...","ref":{"file":"path/in/repo","startLine":10,"endLine":24}}  ref only for real repository code (then the code is shown exactly from the file); without ref the code is an illustration.
+- {"type":"code","lang":"python","code":"...","caption":"...","ref":{"file":"path/in/repo","startLine":10,"endLine":24}}  ref only for real repository code (then the code is shown exactly from the file); without ref the code is an illustration. Never write the word Bearer followed by a value (some providers mask that as ******): in curl use --oauth2-bearer "$API_TOKEN", in code join the scheme and the token ("Bearer " + token).
 - {"type":"quiz","question":"...","options":["...","...","..."],"answer":1,"explanation":"..."}  answer is the 0-based index. Ask about why or what-if, not trivia.`;
 
 /** The research step for a topic or a set of user notes. */
