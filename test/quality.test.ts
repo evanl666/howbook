@@ -249,6 +249,22 @@ describe("sources a chapter reads on its own", () => {
 });
 
 describe("second-round chapter fixes", () => {
+  it("ranks the agent's messages that use a topic's distinctive names", () => {
+    const agent = (n: number, text: string): sessions.SessionStep => ({ n, kind: "agent", text });
+    const steps = [agent(1, "Reading the code"), agent(2, "Luis moved 3 times; fixed in 0a31cb4"), agent(3, "Luis replayed"), agent(4, "Reading the code")];
+    expect(sessions.relevantSteps(steps, "Luis and the fix in 0a31cb4")).toEqual([1, 2]);
+    expect(sessions.relevantSteps(steps, "")).toEqual([]);
+    expect(sessions.relevantSteps([], "Luis")).toEqual([]);
+    expect(sessions.relevantSteps([agent(1, "Luis")], "Luis")).toEqual([0]);
+  });
+
+  it("finds the agent's report on each request", () => {
+    const step = (n: number, kind: "user" | "agent" | "tool"): sessions.SessionStep => ({ n, kind, tool: "bash", text: `s${n}` });
+    expect(sessions.turnReports([])).toEqual([]);
+    expect(sessions.turnReports([step(1, "user")])).toEqual([]);
+    expect(sessions.turnReports([step(1, "user"), step(2, "agent"), step(3, "tool"), step(4, "agent"), step(5, "user"), step(6, "tool"), step(7, "agent")])).toEqual([3, 6]);
+  });
+
   const md = (text: string): schema.Block => ({ id: "md-1", type: "markdown", md: text }) as schema.Block;
 
   it("rewrites custom cite ids in prose but leaves code indexes alone", () => {
@@ -288,6 +304,9 @@ describe("second-round chapter fixes", () => {
     expect(sessions.renderTranscript(steps, 12_000)).not.toContain("FOCUS-RESULT");
     expect(sessions.renderTranscript(steps, 12_000, [251])).toContain("FOCUS-RESULT");
     expect(sessions.focusWindows(steps, [])).toEqual(new Set());
+    steps[379] = { n: 380, kind: "agent", text: "Luis now: 1 move offer, refusal remembered. TURN-REPORT" };
+    steps[380] = { n: 381, kind: "user", text: "next thing" };
+    expect(sessions.renderTranscript(steps, 12_000, [251])).toContain("TURN-REPORT");
     expect(sessions.focusWindows(steps, [9999])).toEqual(new Set());
   });
 });

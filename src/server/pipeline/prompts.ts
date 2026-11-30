@@ -117,8 +117,9 @@ export const SYSTEM = `You are HowBook, a world-class technical teacher and expl
 Principles:
 - Accuracy over everything. Never invent facts, numbers, file paths or APIs. When you infer a fact or a reason that the sources or code do not state, say so ("probably") or mark the scene step "inferred": true.
 - Do not hedge. The book says once, at its start, that its example values are made up; chapters never repeat it. No disclaimers about what was not run or checked, and never talk about your inputs (the transcript, the excerpt, the plan, "the sources given").
-- Write plainly: one idea per sentence, everyday words before terms, a concrete picture before the abstraction. A short clear paragraph beats a qualified one; a reader should not have to read a sentence twice.
-- Anchor it in the real world: name the real tools, products and projects that do this, show how to observe it (a real command and what its output looks like), and give real magnitudes (sizes, timings, costs, counts) from sources.
+- Write like a good teacher talking to one reader: connected sentences that explain (because, so, which means), an example for each idea, everyday words before terms. Prefer concrete nouns (the row, the server, the vote) to abstract ones (the boundary, the evidence, the contract). A reader should not have to read a sentence twice.
+- Facts that change over time (defaults, limits, lifetimes, prices, versions) come from a current source; say which version or date they hold for.
+- Anchor it in the real world (for a book about the reader's own material, only as short illustrations of its ideas): name the real tools, products and projects that do this, show how to observe it (a real command and what its output looks like), and give real magnitudes (sizes, timings, costs, counts) from sources.
 - Give only final code. Never print a draft and then correct it in the text; a block that is a sketch says so in its caption.
 - Numbers in the running example add up (counts, ranges, sums, index spans): check them before you answer.
 - Start from something concrete (one real request, one real example), then generalize.
@@ -181,7 +182,7 @@ export function topicResearchPrompt(args: {
   asks?: Asks;
 }): string {
   const material = args.userText
-    ? `\nThe reader gave this material. Treat it as the primary source (id "u1"); ${args.web ? "use web research to check and extend it" : "do not add outside facts beyond common knowledge"}. The book teaches this material: its chapters follow the material's own main ideas, in its order, and between them cover all of them; outside sources explain, check or update it and never replace its subject with a neighbouring one.\n<material>\n${args.userText}\n</material>\n`
+    ? `\nThe reader gave this material. Treat it as the primary source (id "u1"); ${args.web ? "use web research to check and extend it" : "do not add outside facts beyond common knowledge"}. The book teaches this material: its chapters follow the material's own main ideas, in its order, and between them cover all of them; outside sources explain, check or update it and never replace its subject with a neighbouring one. Real systems and commands appear only as short illustrations of its ideas: no labs, operations or tuning sections.\n<material>\n${args.userText}\n</material>\n`
     : "";
   return `The reader wants to understand: ${args.request}
 ${readerLine(args.level, args.knows, args.language, args.asks)}
@@ -291,7 +292,7 @@ Return JSON: {"summary":"two sentences: what this chapter explains","blocks":[ .
 
 /** Writing rules for a chapter of a broad book: the depth of a good engineering book chapter. */
 function broadChapterRules(index: number, guide?: boolean, material?: boolean): string {
-  return `This book answers a broad request, so the chapter must have the depth of a good engineering book chapter that a practitioner can build from. Write 1800 to 3000 words of markdown in total, organised as 4 to 6 sections, each under its own ### heading. Across the sections, cover what applies:
+  return `This book answers a broad request, so the chapter must have the depth of a good engineering book chapter that a practitioner can build from. Write ${guide ? "1200 to 2200" : "1800 to 3000"} words of markdown in total, organised as 4 to 6 sections, each under its own ### heading. Across the sections, cover what applies:
 - The components: what each one is, what it is responsible for, and real products or open-source projects that fill the role.
 - Decisions and trade-offs: the real options, when to pick which, what each costs. A small markdown table comparing options is welcome.
 - A worked example with concrete, consistent values (one tenant, one user, one request) that runs through the chapter.
@@ -299,7 +300,9 @@ function broadChapterRules(index: number, guide?: boolean, material?: boolean): 
 - Failure modes: what goes wrong in production, how you notice, how you contain it.
 ${guide ? `- It is step ${index + 1} of a guide followed in order: open with one sentence on what is in place from the earlier steps and what this step adds; give the work as numbered actions where the reader acts; end with a short "### What you have now" section and what the next step adds.
 - Start from exactly what the earlier steps left (the same names, paths, ports and versions). When you change a file an earlier step wrote, show its complete new version, keeping everything the earlier steps put in it. Code in one language and module system throughout.
-- Only what this step needs to reach its goal; leave optional extras out. Explain the inner workings only as far as the reader needs them to do the step and to fix it when it fails.
+- Only what this step needs to reach its goal; leave optional extras out. Explain the inner workings only as far as the reader needs them to do the step and to fix it when it fails, in a sentence or two; the step is mostly what to do, what they should see, and how to fix the common failures.
+- Start from where a real reader starts: a fresh machine (install what it lacks, with the official commands) and their own real project (for an app: its package manifest, lockfile and dependencies, installed the way production does it), not a toy that skips them.
+- A "final files" section repeats the files exactly as the steps built them; it never rewrites or changes them.
 - Commands the reader types into their own shell never use \`set -e\`, \`set -u\` or \`exit\` (one failure would close their session); put such lines in a script file and run that.
 - When the reader named a kind of platform rather than a product ("a cloud server", "a database"), use one for the example values and give the equivalent steps or names for the others the reader likely uses (for a Chinese reader: Alibaba Cloud and Tencent Cloud as well as AWS), briefly.` : "- End with a short checklist of the decisions the reader must make, as a markdown list."}${material ? "\n- The book teaches the reader's material. Real products, operations and tooling appear only as short illustrations of its ideas, never as sections of their own; the material's own ideas, arguments and evidence fill the chapter." : ""}
 Include at least one scene (two when the chapter describes two processes), one or two callouts (the key insight, a common mistake), and exactly one quiz at the end. Cite sources inline [s1] for every fact that is not common knowledge. Interleave: put each scene right where its process is described, then unpack what the reader just watched.`;

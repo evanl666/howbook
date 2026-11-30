@@ -747,10 +747,10 @@ export function keepCitedSteps(b: schema.Book, written: schema.Block[]): void {
 }
 
 /** The session transcript for a prompt, or a note when the log is gone. */
-export function transcript(book: schema.Book, budget: number, focus: number[] = []): string {
+export function transcript(book: schema.Book, budget: number, focus: number[] = [], topic = ""): string {
   const parsed = sessionBook.load(book);
   if (!parsed) return "(The session log is no longer on this computer; use the cited steps below.)";
-  return sessions.renderTranscript(parsed.stepsList, budget, focus);
+  return sessions.renderTranscript(parsed.stepsList, budget, focus, topic);
 }
 
 /**
@@ -1153,7 +1153,7 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
   const mainSources = /Main sources: (.*)/.exec(chapter.plan ?? "")?.[1]?.split(/,\s*/);
   try {
     const material = book.session
-      ? `\n\nSESSION TRANSCRIPT:\n${transcript(book, CHAPTER_TRANSCRIPT_CHARS, [...(chapter.plan ?? "").matchAll(/\be(\d{1,6})\b/g)].map((m) => Number(m[1])))}`
+      ? `\n\nSESSION TRANSCRIPT:\n${transcript(book, CHAPTER_TRANSCRIPT_CHARS, [...(chapter.plan ?? "").matchAll(/\be(\d{1,6})\b/g)].map((m) => Number(m[1])), `${chapter.title}\n${chapter.plan ?? ""}`)}`
       : book.material ? `\n\nTHE READER'S TEXT [u1]:\n${book.material}` : "";
     const { value, costUsd } = await callJson<{ summary: string; blocks: schema.Block[]; sources: z.infer<typeof NewSource>[] }>({
       provider,
