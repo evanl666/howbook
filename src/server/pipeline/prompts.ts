@@ -30,6 +30,13 @@ export function chapterCount(length: Length, broad?: boolean, asked?: number): s
   return (broad ? BROAD_CHAPTERS_BY_LENGTH : CHAPTERS_BY_LENGTH)[length];
 }
 
+/**
+ * Web pages a chapter may read beyond the book's sources. Chapters that scored well read up to
+ * about this many; the ones that read 15 to 40 (checking every version again) ran past the call
+ * time limit without getting better.
+ */
+export const CHAPTER_READ_PAGES = 8;
+
 /** Planning rules every book shares: one home for each idea, fixed facts, the reader's own path in. */
 export const PLAN_RULES = `PLANNING RULES:
 - Plan from the reader's vantage point: start where they meet the thing in practice (for DNS, the app and the resolver on their own machine), then go inward and deeper.
@@ -118,7 +125,7 @@ Principles:
 - Accuracy over everything. Never invent facts, numbers, file paths or APIs. When you infer a fact or a reason that the sources or code do not state, say so ("probably") or mark the scene step "inferred": true.
 - Do not hedge. The book says once, at its start, that its example values are made up; chapters never repeat it. Never write a sentence about your own sourcing or method: what is inferred, illustrative, reconstructed, not measured, not claimed, or what a version's sample shows. The page marks inferred scene steps itself. When a claim is uncertain, put "probably" inside the sentence that makes it. Never talk about your inputs (the transcript, the excerpt, the plan, "the sources given").
 - Write like a good teacher talking to one reader: connected sentences that explain (because, so, which means), an example for each idea, everyday words before terms. Prefer concrete nouns (the row, the server, the vote) to abstract ones (the boundary, the evidence, the contract). A reader should not have to read a sentence twice.
-- Facts that change over time (defaults, limits, lifetimes, prices, versions) come from a current source; say which version or date they hold for.
+- Facts that change over time (defaults, limits, lifetimes, prices, versions) come from a current source: the listed sources and the book's fixed facts first, a page you read only when they lack it. Say which version or date they hold for.
 - Anchor it in the real world (for a book about the reader's own material, only as short illustrations of its ideas): name the real tools, products and projects that do this, show how to observe it (a real command and what its output looks like), and give real magnitudes (sizes, timings, costs, counts) from sources.
 - Give only final code. Never print a draft and then correct it in the text; a block that is a sketch says so in its caption.
 - Numbers in the running example add up (counts, ranges, sums, index spans): check them before you answer.
@@ -281,6 +288,7 @@ ${args.chapter}
 
 SOURCES you may cite (cite as [s1] in markdown, and in scene step refs):
 ${args.sources}
+Write from these first. Read at most ${CHAPTER_READ_PAGES} more web pages for this chapter, only for a fact the chapter needs that they lack; do not re-check versions the book's fixed facts give.
 Each id names exactly one page. To cite a page that is not listed (one you read now), add it to "sources" in your reply with a new id n1, n2, ... and cite it as [n1]; never give a listed id to another page. Do not end the chapter with a list of references: the book has one.
 ${args.session ? `\nThis book is a walkthrough of a ${args.session} session; the SOURCES above include its transcript.\n${SESSION_RULES}\n` : ""}${args.repo ? "\nThis book is about a code repository. Read the files you need with your tools before writing. Code refs and file paths must be exact (real file, real line numbers you have read). Prefer showing real code with a ref over illustrations.\n" : ""}
 ${args.broad ? broadChapterRules(args.chapterIndex, args.guide, args.material) : `Write the chapter: ${args.asks?.short ? "500 to 1000" : "900 to 1800"} words of markdown in total, plus at least one scene (two if the chapter covers two processes), one or two callouts, and exactly one quiz at the end. Interleave: introduce with markdown, then the scene right where the process is described, then markdown that unpacks what the reader just watched.${args.guide ? ` It is step ${args.chapterIndex + 1} of a guide: give the work as numbered actions, starting from exactly what the previous step left.` : ""}`}
