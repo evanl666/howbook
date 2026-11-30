@@ -4,7 +4,7 @@
 
 Type `/howbook` in Claude Code, Codex or Copilot CLI when the agent is done. A minute later you get a diagram of what it actually did, playing step by step: the plan, the forks it took, the tests that failed and how it fixed them. Every claim links to the session step or the code line it came from. Then grow it into a book you can question line by line.
 
-[中文说明](#中文)
+**[See example books →](https://evanl666.github.io/howbook/)** (Claude Code, Codex and Copilot sessions, micrograd, nanoGPT, HTTPS…, all playable in the browser) · [中文说明](#中文)
 
 ![/howbook in Claude Code: the session becomes a playable diagram, each step linked to the session and the code](docs/hero.gif)
 
@@ -151,6 +151,8 @@ MIT license. Icons from [Lucide](https://lucide.dev) (ISC).
 **AI 写完了，你看懂了吗？** 在 Claude Code、Codex 或 Copilot CLI 里干完活后输入 `/howbook`，一分钟后你会看到一张会动的图：agent 怎么规划、在哪儿做了取舍、哪些测试挂了、怎么修好的，一步一步播放，每个说法都链接到对应的会话步骤或代码行。想深入，就让它原地长成一本书，每一句都能追问、能改，最后成为你自己的知识库。
 
 你的 agent 四分钟写完了一个限流器，测试全过。但令牌桶的突发上限到底怎么实现的，你讲得清吗？去问它，它回你九段话。HowBook 直接读会话记录，一个箭头一个箭头画出来。
+
+**[看示例书 →](https://evanl666.github.io/howbook/)**：Claude Code / Codex / Copilot 会话、micrograd、nanoGPT、HTTPS、数据库索引……打开浏览器就能播放。
 
 ### 给 agent 加上 `/howbook`
 
