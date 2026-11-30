@@ -304,7 +304,7 @@ Return JSON: {"summary":"two sentences: what this chapter explains","blocks":[ .
 
 /** Writing rules for a chapter of a broad book: the depth of a good engineering book chapter. */
 function broadChapterRules(index: number, guide?: boolean, material?: boolean): string {
-  return `This book answers a broad request, so the chapter must have the depth of a good engineering book chapter that a practitioner can build from. Write ${guide ? "1200 to 2200" : "1800 to 3000"} words of markdown in total, organised as 4 to 6 sections, each under its own ### heading. Across the sections, cover what applies:
+  return `This book answers a broad request, so the chapter must have the depth of a good engineering book chapter that a practitioner can build from. Write ${guide ? "1000 to 1800" : "1800 to 3000"} words of markdown in total, organised as 4 to 6 sections, each under its own ### heading. Across the sections, cover what applies:
 - The components: what each one is, what it is responsible for, and real products or open-source projects that fill the role.
 - Decisions and trade-offs: the real options, when to pick which, what each costs. A small markdown table comparing options is welcome.
 - A worked example with concrete, consistent values (one tenant, one user, one request) that runs through the chapter.
@@ -312,9 +312,9 @@ function broadChapterRules(index: number, guide?: boolean, material?: boolean): 
 - Failure modes: what goes wrong in production, how you notice, how you contain it.
 ${guide ? `- It is step ${index + 1} of a guide followed in order: open with one sentence on what is in place from the earlier steps and what this step adds; give the work as numbered actions where the reader acts; end with a short "### What you have now" section and what the next step adds.
 - Start from exactly what the earlier steps left (the same names, paths, ports and versions). When you change a file an earlier step wrote, show its complete new version, keeping everything the earlier steps put in it. Code in one language and module system throughout.
-- Only what this step needs to reach its goal; leave optional extras out. Explain the inner workings only as far as the reader needs them to do the step and to fix it when it fails, in a sentence or two; the step is mostly what to do, what they should see, and how to fix the common failures.
+- Only what this step needs to reach its goal; leave optional extras out. Explain the inner workings only as far as the reader needs them to do the step and to fix it when it fails, in a sentence or two; the step is mostly what to do, what they should see, and how to fix the common failures. Keep the happy path easy to see: a caveat goes in only where a reader would otherwise fail, in one sentence, and an optional check (packet captures, extra tooling) is left out.
 - Start from where a real reader starts: a fresh machine (install what it lacks, with the official commands) and their own real project (for an app: its package manifest, lockfile and dependencies, installed the way production does it), not a toy that skips them.
-- Caption every file you show with its path first ("app/server.js: the whole app"), so later steps can keep to it.
+- Caption every file you show with its path first ("app/server.js: the whole app"), so later steps can keep to it. Caption a command with where it runs ("On the server: ..."), never with a file's path.
 - Show each file once per step. Only the last step may list the final files, and it copies them exactly as the steps built them; it never rewrites or changes them.
 - Explain a concept once, where the reader first needs it; later steps point back to it in a clause.
 - No failure drills (breaking something on purpose to watch it fail). Give the common failures as a short table: what you see, why, the fix.
