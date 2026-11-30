@@ -33,8 +33,8 @@
       "kind": "repo",
       "label": "karpathy/micrograd",
       "blurb": "How about 150 lines of Python turn ordinary arithmetic into backpropagation and a trainable neural net",
-      "chapters": 1,
-      "diagrams": 1
+      "chapters": 7,
+      "diagrams": 10
     },
     {
       "file": "nanogpt.json",
@@ -64,6 +64,33 @@
       "diagrams": 1
     },
     {
+      "file": "enterprise-agent-system.json",
+      "title": "Designing an Enterprise Agent System",
+      "kind": "question",
+      "label": "Question",
+      "blurb": "Build an agent platform step by step, and understand why each layer exists, how it fails and what contains the damage.",
+      "chapters": 9,
+      "diagrams": 17
+    },
+    {
+      "file": "https.json",
+      "title": "How HTTPS Builds a Secure Connection",
+      "kind": "question",
+      "label": "Question",
+      "blurb": "Why each key, signature and check exists, and what an attacker gains if one is missing",
+      "chapters": 7,
+      "diagrams": 21
+    },
+    {
+      "file": "database-index-zh.json",
+      "title": "数据库索引如何让查询变快",
+      "kind": "question",
+      "label": "Question",
+      "blurb": "看懂 B-tree 的结构、扫描范围、回表与成本估算，也看清写入端付出的代价",
+      "chapters": 7,
+      "diagrams": 16
+    },
+    {
       "file": "coding-agent-tool-loop.json",
       "title": "Inside a Coding Agent's Tool Loop",
       "kind": "question",
@@ -73,29 +100,11 @@
       "diagrams": 1
     },
     {
-      "file": "https.json",
-      "title": "How HTTPS Builds a Secure Connection",
-      "kind": "question",
-      "label": "Question",
-      "blurb": "Follow a browser opening https://shop.example.com/orders/42 over TCP with a full TLS 1.3 handshake, from the first key share to the first encrypted HTTP…",
-      "chapters": 1,
-      "diagrams": 1
-    },
-    {
       "file": "git-commit.json",
       "title": "How Git Stores a Commit",
       "kind": "question",
       "label": "Question",
       "blurb": "You'll watch test.txt change and new.txt appear, then get committed on master. Git stores snapshots as content-addressed objects: blobs, trees and a commit…",
-      "chapters": 1,
-      "diagrams": 1
-    },
-    {
-      "file": "database-index-zh.json",
-      "title": "数据库索引如何让查询变快",
-      "kind": "question",
-      "label": "Question",
-      "blurb": "你将看到 PostgreSQL 在一张假设有 1000 万行、约 125,000 个 8 KB page 的 orders 表里查一个用户的 3 笔订单。盯住 读了几个 page：B-tree 每下降一层就排除掉绝大部分 key，再用 TID 直接跳到目标行。两条分支展示匹配行太多时为什么弃用索引，以及…",
       "chapters": 1,
       "diagrams": 1
     },
