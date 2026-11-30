@@ -1,0 +1,12 @@
+{
+  "name": "howbook",
+  "interface": { "displayName": "HowBook" },
+  "plugins": [
+    {
+      "name": "howbook",
+      "source": { "source": "local", "path": "./plugin" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_USE" },
+      "category": "Productivity"
+    }
+  ]
+}

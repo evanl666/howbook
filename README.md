@@ -1,19 +1,41 @@
 # HowBook
 
-**See how it was built.** Give HowBook a Claude Code, Codex or Copilot session and watch what the agent did, step by step: the plan, the forks it took, the bugs it hit and how it fixed them. Or ask how anything works, give it a repo or an article. You get a diagram that plays, then a book you can question line by line, and keep changing until it is yours.
+**Your coding agent built it. HowBook shows you how.**
 
-[中文说明](#中文)
+Type `/howbook` in Claude Code, Codex or Copilot CLI when the agent is done. A minute later you get a diagram of what it actually did, playing step by step: the plan, the forks it took, the tests that failed and how it fixed them. Every claim links to the session step or the code line it came from. Then grow it into a book you can question line by line.
 
-![A diagram playing: how ChatGPT streams its answer, token by token](docs/flow-demo.gif)
+**[See example books →](https://evanl666.github.io/howbook/)** (Claude Code, Codex and Copilot sessions, micrograd, nanoGPT, HTTPS…, all playable in the browser) · [中文说明](#中文)
 
-Your coding agent just built a URL shortener in twenty minutes. It works. You couldn't explain how. You ask it, and it gives you nine paragraphs. HowBook reads the session instead: every step it took, every test it broke on purpose, every file it wrote, and draws it, one arrow at a time, with each claim linked to the session step or the code line it came from.
+![/howbook in Claude Code: the session becomes a playable diagram, each step linked to the session and the code](docs/hero.gif)
+
+Your agent just wrote a rate limiter in four minutes. The tests pass. Could you explain how the burst limit works? Asking the agent gets you nine paragraphs. HowBook reads the session instead and draws it, one arrow at a time.
+
+### Add `/howbook` to your agent
 
 ```bash
-npm i -g github:evanl666/howbook             # npm package coming soon: npx howbook
-howbook                                      # open the app
-howbook session latest                       # how your last agent session built it
-howbook "how does a database index make queries fast"
-howbook github.com/sindresorhus/p-limit      # or a link, a PDF, a folder, notes
+# Claude Code
+/plugin marketplace add evanl666/howbook
+/plugin install howbook@howbook
+
+# Codex
+codex plugin marketplace add evanl666/howbook && codex plugin add howbook@howbook
+
+# GitHub Copilot CLI
+copilot plugin install evanl666/howbook:plugin
+
+# or all three at once
+npx howbook skill install
+```
+
+Then, in the agent: `/howbook` (Codex: `$howbook`), or `/howbook how the retry logic works` to focus on one part. The agent answers with a link and goes back to work; HowBook runs in the background.
+
+### Or use it on its own
+
+```bash
+npx howbook                                  # open the app: your library and recent agent sessions
+npx howbook session latest                   # how your last agent session built it
+npx howbook "how does a database index make queries fast"
+npx howbook github.com/sindresorhus/p-limit  # or a link, a PDF, a folder, notes
 ```
 
 Uses the Claude Code, Codex or GitHub Copilot CLI you are already signed in to, or an API key. Everything stays on your machine.
@@ -76,7 +98,7 @@ Needs Node 20 or newer and one model:
 | OpenAI API (or compatible) | `export OPENAI_API_KEY=…` (and `OPENAI_BASE_URL` for others) |
 
 ```bash
-npx github:evanl666/howbook                       # or: npm i -g github:evanl666/howbook && howbook
+npx howbook                                      # or: npm i -g howbook && howbook
 ```
 
 It opens `http://localhost:4477`. Mermaid diagrams and trace replays work with no model at all. Agent sessions are read from `~/.claude`, `~/.codex` and `~/.copilot` on your machine and never leave it, except as context for the model you picked.
@@ -86,7 +108,10 @@ It opens `http://localhost:4477`. Mermaid diagrams and trace replays work with n
 ```text
 howbook                                  open the app (library)
 howbook <anything>                       a question, a GitHub URL or folder, a link, a PDF, notes or a session .jsonl
-howbook session [file|latest] ["focus"]  how a Claude Code, Codex or Copilot session built it
+howbook session [file|latest|current] ["focus"]
+                                         how a Claude Code, Codex or Copilot session built it
+                                         (current = the session you are typing in, when run by an agent)
+howbook skill install|remove [agent]     add /howbook to Claude Code, Codex and Copilot CLI
 howbook repo [path] ["focus"]            a code repository and how it was built
 howbook text notes.md ["focus"]          your own text
 howbook flow --mermaid diagram.mmd       animate a Mermaid diagram
@@ -95,7 +120,8 @@ howbook export <id> [-o file]            save a book or diagram as one HTML file
 
 --full (write the whole book now)    --level beginner|intermediate|expert    --lang auto|English|中文|…
 --length short|standard|deep    --provider claude-cli|codex-cli|copilot-cli|anthropic|openai
---no-web    --port <n>    --no-open    --wait
+--no-web    --port <n>    --no-open (or HOWBOOK_NO_OPEN=1)    --wait
+--detach (leave the server running in the background and return)
 ```
 
 | Variable | What it does |
@@ -132,19 +158,41 @@ MIT license. Icons from [Lucide](https://lucide.dev) (ISC).
 
 # HowBook（中文）
 
-**看懂它是怎么做出来的。** 把一次 Claude Code、Codex 或 Copilot 的会话交给 HowBook，一步一步看 agent 做了什么：怎么规划、在哪儿做了取舍、踩了什么坑、怎么修好的。也可以直接问"X 是怎么工作的"，或者给它一个仓库、一篇文章。你先得到一张会动的图，再按需长成一本书：每一句都能追问，每一部分都能继续改，最后成为你自己的知识库。
+**AI 写完了，你看懂了吗？** 在 Claude Code、Codex 或 Copilot CLI 里干完活后输入 `/howbook`，一分钟后你会看到一张会动的图：agent 怎么规划、在哪儿做了取舍、哪些测试挂了、怎么修好的，一步一步播放，每个说法都链接到对应的会话步骤或代码行。想深入，就让它原地长成一本书，每一句都能追问、能改，最后成为你自己的知识库。
 
-你的 coding agent 二十分钟写完了一个短链服务，能跑，但你讲不清它是怎么做的。去问它，它回你九段话。HowBook 直接读会话记录：它走的每一步、故意弄坏的每个测试、写的每个文件，一个箭头一个箭头画出来，每个说法都链接到对应的会话步骤或代码行。
+你的 agent 四分钟写完了一个限流器，测试全过。但令牌桶的突发上限到底怎么实现的，你讲得清吗？去问它，它回你九段话。HowBook 直接读会话记录，一个箭头一个箭头画出来。
+
+**[看示例书 →](https://evanl666.github.io/howbook/)**：Claude Code / Codex / Copilot 会话、micrograd、nanoGPT、HTTPS、数据库索引……打开浏览器就能播放。
+
+### 给 agent 加上 `/howbook`
 
 ```bash
-npm i -g github:evanl666/howbook             # npm 包即将发布：npx howbook
-howbook                                      # 打开应用
-howbook session latest                       # 讲解你最近一次 agent 会话
-howbook "数据库索引为什么能让查询变快"
-howbook github.com/sindresorhus/p-limit      # 也可以是链接、PDF、文件夹、笔记
+# Claude Code
+/plugin marketplace add evanl666/howbook
+/plugin install howbook@howbook
+
+# Codex
+codex plugin marketplace add evanl666/howbook && codex plugin add howbook@howbook
+
+# GitHub Copilot CLI
+copilot plugin install evanl666/howbook:plugin
+
+# 或者一次装好三个
+npx howbook skill install
 ```
 
-用你已经登录的 Claude Code、Codex 或 GitHub Copilot CLI，或者 API key。所有内容都存在你自己的电脑上。自带示例不需要模型就能打开，第一个就是"Claude Code 如何做出一个崩溃也不丢数据的短链服务"的完整讲解。
+然后在 agent 里输入 `/howbook`（Codex 是 `$howbook`），或者 `/howbook 重试逻辑是怎么做的` 只看某一部分。agent 回你一个链接就继续干活，HowBook 在后台生成。
+
+### 也可以单独用
+
+```bash
+npx howbook                                  # 打开应用：你的书库和最近的 agent 会话
+npx howbook session latest                   # 讲解你最近一次 agent 会话
+npx howbook "数据库索引为什么能让查询变快"
+npx howbook github.com/sindresorhus/p-limit  # 也可以是链接、PDF、文件夹、笔记
+```
+
+用你已经登录的 Claude Code、Codex 或 GitHub Copilot CLI，或者 API key。所有内容都存在你自己的电脑上。
 
 ## 功能
 
@@ -179,9 +227,9 @@ howbook github.com/sindresorhus/p-limit      # 也可以是链接、PDF、文件
 需要 Node 20+，以及一个模型（Claude Code CLI、Codex CLI、GitHub Copilot CLI、Anthropic API 或 OpenAI API，任选其一）。
 
 ```bash
-npx github:evanl666/howbook
+npx howbook
 ```
 
-打开 `http://localhost:4477`。自带示例、Mermaid 和 trace 回放不需要任何模型。agent 会话从本机的 `~/.claude`、`~/.codex`、`~/.copilot` 读取，只会作为上下文发给你选的模型。
+打开 `http://localhost:4477`。Mermaid 和 trace 回放不需要任何模型。agent 会话从本机的 `~/.claude`、`~/.codex`、`~/.copilot` 读取，只会作为上下文发给你选的模型。
 
 MIT 许可。
