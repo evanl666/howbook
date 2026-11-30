@@ -19,6 +19,7 @@ import * as search from "./search";
 import * as providers from "./providers/index";
 import * as repoTools from "./repoTools";
 import * as sessions from "./sessions";
+import * as share from "./share";
 import * as store from "./store";
 
 /** Biggest request body: a large HAR or pasted document fits, a mistake does not take the server down. */
@@ -48,7 +49,7 @@ const MIME: Record<string, string> = {
   ".ico": "image/x-icon",
 };
 
-function fail(c: hono.Context, message: string, status: 400 | 404 | 409 | 500 = 400, code?: string) {
+function fail(c: hono.Context, message: string, status: 400 | 404 | 409 | 500 | 502 = 400, code?: string) {
   return c.json({ error: message, ...(code ? { code } : {}) }, status);
 }
 
@@ -64,7 +65,7 @@ async function body<T>(c: hono.Context, shape: z.ZodType<T>): Promise<T> {
 class HttpError extends Error {
   constructor(
     message: string,
-    readonly status: 400 | 404 | 409 = 400,
+    readonly status: 400 | 404 | 409 | 502 = 400,
     readonly code?: string,
   ) {
     super(message);
@@ -104,6 +105,16 @@ function findScene(book: schema.Book, blockId: string): schema.Scene | undefined
     if (b?.type === "scene") return b.scene;
   }
   return undefined;
+}
+
+/** Runs a share step and turns its failure into a one-line 400 (or 502 when GitHub fails). */
+async function shared<T>(run: () => Promise<T> | T): Promise<T> {
+  try {
+    return await run();
+  } catch (e) {
+    if (e instanceof share.ShareError) throw new HttpError(e.message, /GitHub/.test(e.message) ? 502 : 400);
+    throw e;
+  }
 }
 
 function download(c: hono.Context, html: string, title: string) {
@@ -459,7 +470,8 @@ export function createApp(): hono.Hono {
 
   app.get("/api/books/:id/file", (c) => {
     const book = needBook(c.req.param("id"));
-    if (!book.repo) throw new HttpError("This book has no repository.");
+    // An imported copy has no repository on this computer (its root is cleared).
+    if (!book.repo?.root) throw new HttpError("This book has no repository on this computer.");
     const file = c.req.query("path") ?? "";
     const start = Math.max(1, Number(c.req.query("start") ?? 1));
     const end = Math.min(Number(c.req.query("end") ?? start + MAX_SNIPPET_LINES - 1), start + MAX_SNIPPET_LINES - 1);
@@ -468,9 +480,28 @@ export function createApp(): hono.Hono {
     return c.json({ file, start, end: Math.min(end, total), total, text: repoTools.readLines(book.repo.root, file, start, end) });
   });
 
+  // Sharing: one HTML file, or a secret-gist link; personal parts only when asked for.
   app.get("/api/books/:id/export", (c) => {
     const book = needBook(c.req.param("id"));
-    return download(c, exporter.exportHtml({ kind: "book", book }), book.title);
+    return download(c, share.shareHtml(book, share.options(c.req.query())), book.title);
+  });
+  app.get("/api/share/status", async (c) => c.json({ gh: await share.ghStatus(), viewer: share.viewerUrl() }));
+  app.post("/api/books/:id/publish", async (c) => {
+    const opts = share.options(await body(c, z.record(z.string(), z.unknown())));
+    const book = needBook(c.req.param("id"));
+    const published = await shared(() => share.publish(book, opts));
+    return c.json({ book: store.update(book.id, (b) => void (b.published = published)) });
+  });
+  app.delete("/api/books/:id/publish", async (c) => {
+    const book = needBook(c.req.param("id"));
+    if (book.published) await shared(() => share.unpublish(book.published!.gistId));
+    return c.json({ book: store.update(book.id, (b) => void (b.published = undefined)) });
+  });
+  app.post("/api/import", async (c) => {
+    const input = await body(c, z.object({ html: z.string().optional(), link: z.string().optional() }));
+    if (!input.html && !input.link) throw new HttpError("Drop a shared .html file or paste a share link.");
+    const data = await shared(async () => (input.html ? share.readShared(input.html) : await share.fetchShared(input.link!)));
+    return c.json({ book: store.save(share.toLocalBook(data, input.link)) });
   });
 
   // One diagram on its own, as a page anyone can open: the shareable part of a book.
@@ -499,7 +530,7 @@ export function createApp(): hono.Hono {
       createdAt: book.createdAt,
       updatedAt: book.updatedAt,
     };
-    return download(c, exporter.exportHtml({ kind: "flow", flow }), scene.title);
+    return download(c, exporter.exportHtml({ kind: "flow", flow: share.shareableFlow(flow) }), scene.title);
   });
 
   // Coding-agent sessions on this computer, for walkthroughs.
@@ -581,7 +612,7 @@ export function createApp(): hono.Hono {
   });
   app.get("/api/flows/:id/export", (c) => {
     const flow = needFlow(c.req.param("id"));
-    return download(c, exporter.exportHtml({ kind: "flow", flow }), flow.title);
+    return download(c, exporter.exportHtml({ kind: "flow", flow: share.shareableFlow(flow) }), flow.title);
   });
 
   // Library: folders, where each book sits, and undoable deletes
