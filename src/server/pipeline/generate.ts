@@ -1229,11 +1229,22 @@ export type BuiltFile = { lang: string; code: string; chapter: number };
  */
 const FILE_CAPTION = /^\s*(?:保存为|保存到|写入|最终文件[:：]?|save (?:it )?as|final file[:：]?|file[:：]?)?\s*`?((?:~|\.{1,2})?\/?(?:[\w.@-]+\/)*(?:[\w@-]*\.[\w.-]*\w|Dockerfile|Makefile|Caddyfile|Procfile|[\w.@-]+(?=\/?`?\s*[:：(（，,]))|(?:~|\.{1,2})?\/(?:[\w.@-]+\/)+[\w.@-]+)`?(?=$|[\s:：(（，,。;；])/i;
 
+/** A directory listing drawn as a tree: it names folders, it is not a file the reader saves. */
+const DIRECTORY_TREE = /[├└]──/;
+
 /** The path a code block's caption names as its file, or undefined. */
 export function filePath(block: schema.Block): string | undefined {
-  if (block.type !== "code" || !block.caption) return undefined;
+  if (block.type !== "code" || !block.caption || DIRECTORY_TREE.test(block.code)) return undefined;
   const p = FILE_CAPTION.exec(block.caption)?.[1];
   return p && (p.includes("/") || p.includes(".") || /^(Dockerfile|Makefile|Caddyfile|Procfile)$/i.test(p)) ? p : undefined;
+}
+
+/** A shell command that writes a file from a here-document: `tee path <<'EOF'` ... `EOF`, maybe a chmod after. */
+const HEREDOC = /^[^\n]*<<-?\s*['"]?(\w+)['"]?[^\n]*\n([\s\S]*?)\n\1[ \t]*(?:\n|$)/;
+
+/** A file block's contents: the here-document's body when the block is the command that writes it. */
+export function fileText(code: string): string {
+  return HEREDOC.exec(code.trim())?.[2] ?? code;
 }
 
 /** Every file the given chapters built, at its latest version, by path. */
@@ -1245,7 +1256,7 @@ export function builtFiles(chapters: schema.Chapter[]): Map<string, BuiltFile> {
       const p = filePath(b);
       if (p && b.type === "code") {
         files.delete(p);
-        files.set(p, { lang: b.lang, code: b.code, chapter: i });
+        files.set(p, { lang: b.lang, code: fileText(b.code), chapter: i });
       }
     }
   });
@@ -1272,7 +1283,9 @@ export function builtFilesText(files: Map<string, BuiltFile>): string {
 }
 
 /** A caption that says the file is the earlier one again: final, unchanged, the same. */
-const SAME_FILE_CLAIM = /最终|不变|未变|一致|相同|保留|原样|final|unchanged|same as|as built|as before/i;
+const SAME_FILE_CLAIM = /最终|不变|未变|一致|相同|原样|final|unchanged|same as|as built|as before/i;
+/** A caption that says what the step changes in the file: a new version, which may differ. */
+const CHANGE_CLAIM = /新版本|新增|增加|添加|修改|追加|替换|更新|改为|new version|\badds?\b|\badded\b|\bchanges?\b|\bchanged\b|\bupdated?\b|\breplaces?\b/i;
 
 /** A section heading that lists the files as they end up: what follows repeats them. */
 const FINAL_FILES_HEADING = /最终|完整文件|全部文件|final|all (?:the )?files/i;
@@ -1292,10 +1305,11 @@ export function fileDrift(written: schema.Block[], earlier: Map<string, BuiltFil
     const p = filePath(b);
     if (!p || b.type !== "code") continue;
     const before = latest.get(p);
-    const claimsSame = SAME_FILE_CLAIM.test(b.caption ?? "") || FINAL_FILES_HEADING.test(heading);
-    if (before !== undefined && norm(before) !== norm(b.code) && claimsSame)
+    const caption = b.caption ?? "";
+    const claimsSame = !CHANGE_CLAIM.test(caption) && (SAME_FILE_CLAIM.test(caption) || FINAL_FILES_HEADING.test(heading));
+    if (before !== undefined && norm(before) !== norm(fileText(b.code)) && claimsSame)
       out.push(`${p} is labelled final or unchanged but differs from the version the reader already has: copy that version exactly, or show the change as this step's new version and say what changed`);
-    latest.set(p, b.code);
+    latest.set(p, fileText(b.code));
   }
   return out;
 }

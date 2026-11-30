@@ -304,6 +304,11 @@ describe("second-round chapter fixes", () => {
     expect(generate.fileDrift([], files)).toEqual([]);
     const finalSection = { id: "m", type: "markdown", md: "### 最终文件" } as schema.Block;
     expect(generate.fileDrift([finalSection, code("compose.yaml", "a: 9")], files)).toHaveLength(1);
+    const changeStep = { id: "m", type: "markdown", md: "### 4. 修改日志配置，汇集最终文件" } as schema.Block;
+    expect(generate.fileDrift([changeStep, code("compose.yaml：完整新版本，仅新增 logging 块", "a: 9")], files)).toEqual([]);
+    expect(generate.filePath(code("/opt/app/：最终目录", "/opt/app/\n├── compose.yaml"))).toBeUndefined();
+    const written = code("compose.yaml: create it", "sudo tee compose.yaml > /dev/null <<'EOF'\na: 7\nEOF\nsudo chmod 0644 compose.yaml");
+    expect(generate.fileDrift([written, finalSection, code("compose.yaml", "a: 7")], files)).toEqual([]);
   });
 
   it("sends back a chapter that keeps talking about its own sourcing, but allows a couple", () => {
