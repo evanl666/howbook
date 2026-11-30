@@ -42,7 +42,7 @@ export const PLAN_RULES = `PLANNING RULES:
 - Plan from the reader's vantage point: start where they meet the thing in practice (for DNS, the app and the resolver on their own machine), then go inward and deeper.
 - Chapters do not overlap. Each topic, worked example, scenario, test or failure case belongs to exactly ONE chapter: list it in that chapter's "examples". Other chapters may refer back to it but never re-tell it.
 - An introduction or "just the essentials" book first teaches the subject's core parts and how they fit together (for Raft: the roles, terms, leader election, log replication, the safety rule), then at most the one or two edge cases that matter most. It never opens in the middle of a corner case.
-- The book keeps one story. The opening diagram's example continues through the chapters, each chapter taking it one step further. A chapter that needs another scenario changes one thing from the main story and says which; it never starts a new, incompatible history.
+- The book keeps one story. The opening diagram's example continues through the chapters, each chapter taking it one step further. A chapter that needs another scenario changes one thing from the main story and says which; it never starts a new, incompatible history. The story illustrates the subject: it never narrows what the book covers, and a book about the reader's material uses the material's own examples and cases first.
 - Anchor the book in the real world: plan where it names the real tools, products and projects, shows how the reader can observe it themselves (a real command and what its output looks like), and gives real magnitudes (sizes, timings, costs, counts) from sources.
 - Fix the book's facts once in "bible": the running example (the people, service names, domains, IPs, ports, paths, ids), versions, the language and module system of any code, and the decisions the book takes (e.g. "nginx runs in a container", "Linux 6.12"). Short "key: value" lines. Every chapter keeps to them, so pick realistic values that will work for the whole book.`;
 
@@ -114,8 +114,8 @@ export function asksLine(asks?: Asks): string {
   if (!asks) return "";
   const out: string[] = [];
   if (asks.focus?.trim()) out.push(`They asked to focus on: ${asks.focus.trim()}. Spend most of the book on that; cover anything else only as far as the focus needs it.`);
-  if (asks.code) out.push("They asked for code: show real, runnable code (complete enough to run or paste), not pseudo-code. Across chapters build one program: keep the same language, package, file names and identifiers, extend earlier code instead of starting over, and say which file each block goes in; when they build something, the last chapter shows it assembled and running.");
-  if (asks.short) out.push("They asked for something short: keep only the essentials, no side topics.");
+  if (asks.code) out.push("They asked for code: show real, runnable code (complete enough to run or paste), not pseudo-code. Across chapters build one program: keep the same language, package, file names and identifiers, extend earlier code instead of starting over, and caption each file's block with its path first (\"limiter.go: ...\"); when they build something, the last chapter shows it assembled and running.");
+  if (asks.short) out.push("They asked for something short: keep only the essentials, no side topics. Short is not shallow: name and define the subject's core ideas in plain words before using them.");
   return out.length ? `\nTHE READER ASKED: ${out.join(" ")}` : "";
 }
 
@@ -274,7 +274,7 @@ export function chapterPrompt(args: {
   lead?: string;
   /** The book teaches material the reader gave (a paper, an article, notes). */
   material?: boolean;
-  /** For a guide: the files the earlier steps built, as the reader has them now. */
+  /** For a guide or a book that builds code: the files the earlier chapters built, as the reader has them now. */
   files?: string;
 }): string {
   return `You are writing chapter ${args.chapterIndex + 1} of ${args.chapterCount} of the book "${args.bookTitle}".
@@ -283,7 +283,7 @@ ${readerLine(args.level, args.knows, args.language, args.asks)}
 The whole book plan (for context; write ONLY your chapter). Other chapters own the points and examples listed under them: do not re-tell those, refer back in one line at most.
 ${args.plan}
 ${args.bible?.trim() ? `\nTHE BOOK'S FIXED FACTS. Use them exactly (names, values, versions, decisions); extend them when you need something new, never contradict them:\n${args.bible.trim()}\n` : ""}
-${args.lead?.trim() ? `THE OPENING DIAGRAM the reader has already watched. Do not walk through it again; continue its story, and when you refer to it, describe it exactly as it is:\n${args.lead.trim()}\n\n` : ""}${args.files?.trim() ? `THE FILES THE EARLIER STEPS BUILT, exactly as the reader has them now. Keep to them: the same names, ports, paths and code. To change one, show its complete new version made from this text with only your change, and say what changed. A "final files" listing copies them character for character.\n${args.files.trim()}\n\n` : ""}YOUR CHAPTER:
+${args.lead?.trim() ? `THE OPENING DIAGRAM the reader has already watched. Do not walk through it again; continue its story, and when you refer to it, describe it exactly as it is:\n${args.lead.trim()}\n\n` : ""}${args.files?.trim() ? `THE FILES THE EARLIER CHAPTERS BUILT, exactly as the reader has them now. Keep to them: the same names, types, signatures, ports, paths and code. To change one, show its complete new version made from this text with only your change, and say what changed. A "final files" listing copies them character for character.\n${args.files.trim()}\n\n` : ""}YOUR CHAPTER:
 ${args.chapter}
 
 SOURCES you may cite (cite as [s1] in markdown, and in scene step refs):
@@ -613,8 +613,9 @@ export function growContext(args: { lead: string; sources: string }): string {
 THE READER HAS ALREADY SEEN this opening diagram with its short explanation:
 ${args.lead}
 
-It already gives the big picture, so do not plan a chapter that only repeats it: chapter 1 should start one level deeper. Refer back to it where useful.
-Continue its running example: put its names, values, versions and set-up in the "bible", so the book and its opening diagram agree.
+It already gives the big picture, so do not plan a chapter that only repeats it. Refer back to it where useful.
+Plan the book's scope from the reader's request, not from the diagram: the book covers everything the request asks, at the reader's level, and the diagram's last step or side topic does not become the book's subject (for "how does a DNS lookup work": the whole lookup, from the app's stub resolver and caches to the authoritative servers, not only the one part the diagram ended on).
+Keep its running example's names, values and set-up in the "bible" where they fit, so the book and its opening diagram agree; the example illustrates the book, it never narrows it.
 SOURCES ALREADY IN THE BOOK (reuse these ids when you cite them; give new sources ids that are not in this list):
 ${args.sources}`;
 }

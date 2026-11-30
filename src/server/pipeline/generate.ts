@@ -1126,8 +1126,8 @@ async function writeChapters(bookId: string, provider: types.Provider, signal: A
   const worker = async (): Promise<void> => {
     for (let c = next(); c && !signal.aborted; c = next()) await writeChapter(store.get(bookId)!, c, provider, signal);
   };
-  // A guide's steps change the files the earlier steps wrote, so each step waits for the one before.
-  const lanes = store.get(bookId)?.guide ? 1 : CHAPTER_CONCURRENCY;
+  // These chapters change the files the earlier ones wrote, so each waits for the one before.
+  const lanes = buildsFiles(store.get(bookId)) ? 1 : CHAPTER_CONCURRENCY;
   await Promise.all(Array.from({ length: lanes }, worker));
   for (let pass = 0; pass < CHAPTER_RETRY_PASSES && !signal.aborted; pass++) {
     const failed = body(store.get(bookId)!).filter((c) => c.status === "error" && !LASTING_FAILURE.test(c.error ?? ""));
@@ -1153,7 +1153,7 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
   log(book.id, `Writing chapter ${index + 1}: ${chapter.title}`);
   const ctx: blocks.BlockContext = { sourceIds: citable(book), repoRoot: book.repo?.root };
   const mainSources = /Main sources: (.*)/.exec(chapter.plan ?? "")?.[1]?.split(/,\s*/);
-  const files = book.guide ? builtFiles(body(store.get(book.id) ?? book).slice(0, index)) : new Map<string, BuiltFile>();
+  const files = buildsFiles(book) ? builtFiles(body(store.get(book.id) ?? book).slice(0, index)) : new Map<string, BuiltFile>();
   try {
     const material = book.session
       ? `\n\nSESSION TRANSCRIPT:\n${transcript(book, CHAPTER_TRANSCRIPT_CHARS, [...(chapter.plan ?? "").matchAll(/\be(\d{1,6})\b/g)].map((m) => Number(m[1])), `${chapter.title}\n${chapter.plan ?? ""}`)}`
@@ -1210,6 +1210,14 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
     });
     log(book.id, `Chapter ${index + 1} failed: ${(e as Error).message}`);
   }
+}
+
+/**
+ * Whether the book's chapters build one set of files the reader keeps: a step-by-step guide, or
+ * a book that asked for code. Their chapters are written in order, each seeing the files so far.
+ */
+export function buildsFiles(book: Pick<schema.Book, "guide" | "asks"> | undefined): boolean {
+  return Boolean(book?.guide || book?.asks?.code);
 }
 
 /** A file a guide's steps built: its latest text and the step that wrote it. */

@@ -280,6 +280,13 @@ describe("second-round chapter fixes", () => {
     expect(generate.dropTitleHeading([], "Anything")).toEqual([]);
   });
 
+  it("writes guides and code books in order, other books in parallel", () => {
+    expect(generate.buildsFiles({ guide: true })).toBe(true);
+    expect(generate.buildsFiles({ asks: { code: true } })).toBe(true);
+    expect(generate.buildsFiles({ asks: { short: true } })).toBe(false);
+    expect(generate.buildsFiles(undefined)).toBe(false);
+  });
+
   it("tracks the files a guide built and catches a 'final' copy that drifted", () => {
     const code = (caption: string, text: string) => ({ id: "c", type: "code", lang: "", code: text, caption }) as schema.Block;
     expect(generate.filePath(code("保存为 /opt/app/server.js；完整应用。", "x"))).toBe("/opt/app/server.js");
