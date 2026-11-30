@@ -747,10 +747,10 @@ export function keepCitedSteps(b: schema.Book, written: schema.Block[]): void {
 }
 
 /** The session transcript for a prompt, or a note when the log is gone. */
-export function transcript(book: schema.Book, budget: number): string {
+export function transcript(book: schema.Book, budget: number, focus: number[] = []): string {
   const parsed = sessionBook.load(book);
   if (!parsed) return "(The session log is no longer on this computer; use the cited steps below.)";
-  return sessions.renderTranscript(parsed.stepsList, budget);
+  return sessions.renderTranscript(parsed.stepsList, budget, focus);
 }
 
 /**
@@ -1008,12 +1008,15 @@ export function mergeSources(b: schema.Book, incoming: IncomingSource[], fallbac
   return map;
 }
 
+/** A cite id worth rewriting in prose: a letter and at least two characters, so code like `a[1]` or `x[i]` is left alone. */
+const CITE_ID = /^(?=.*[a-z])[\w.-]{2,}$/i;
+
 /** Rewrites citations ([s3] in text, sourceId in step refs) by an id map; ids not in it stay. */
 export function renameCites<T>(value: T, map: Map<string, string>): T {
   if (![...map].some(([from, to]) => from !== to)) return value;
   const json = JSON.stringify(value)
-    .replace(/\[([sun]\d+)\]/g, (m, id: string) => (map.has(id) ? `[${map.get(id)}]` : m))
-    .replace(/"sourceId":"([sun]\d+)"/g, (m, id: string) => (map.has(id) ? `"sourceId":"${map.get(id)}"` : m));
+    .replace(/\[([\w.-]+)\](?!\()/g, (m, id: string) => (map.has(id) && CITE_ID.test(id) ? `[${map.get(id)}]` : m))
+    .replace(/"sourceId":"([\w.-]+)"/g, (m, id: string) => (map.has(id) ? `"sourceId":"${map.get(id)}"` : m));
   return JSON.parse(json) as T;
 }
 
@@ -1147,7 +1150,7 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
   const mainSources = /Main sources: (.*)/.exec(chapter.plan ?? "")?.[1]?.split(/,\s*/);
   try {
     const material = book.session
-      ? `\n\nSESSION TRANSCRIPT:\n${transcript(book, CHAPTER_TRANSCRIPT_CHARS)}`
+      ? `\n\nSESSION TRANSCRIPT:\n${transcript(book, CHAPTER_TRANSCRIPT_CHARS, [...(chapter.plan ?? "").matchAll(/\be(\d{1,6})\b/g)].map((m) => Number(m[1])))}`
       : book.material ? `\n\nTHE READER'S TEXT [u1]:\n${book.material}` : "";
     const { value, costUsd } = await callJson<{ summary: string; blocks: schema.Block[]; sources: z.infer<typeof NewSource>[] }>({
       provider,
@@ -1167,6 +1170,7 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
         guide: book.guide,
         bible: book.bible,
         asks: book.asks,
+        lead: leadText(store.get(book.id) ?? book),
       }),
       tools: { repoRoot: book.repo?.root },
       signal,
@@ -1185,7 +1189,7 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
       if (c) {
         c.status = "done";
         c.summary = value.summary;
-        c.blocks = renameCites(value.blocks, mergeSources(b, value.sources, "web"));
+        c.blocks = dropTitleHeading(renameCites(value.blocks, mergeSources(b, value.sources, "web")), c.title);
       }
       keepCitedSteps(b, value.blocks);
       b.costUsd += costUsd;
@@ -1200,6 +1204,45 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
   }
 }
 
+/** Six or more asterisks in a row: what a provider leaves where it masked a secret-looking phrase mid-sentence. */
+const MASKED_TEXT = /.{0,30}\*{6,}.{0,30}/;
+
+/** How much of the opening diagram each chapter sees: its steps in short, enough to continue its story. */
+export const LEAD_TEXT_CHARS = 6000;
+/** Each step of the opening diagram, clipped to its gist. */
+const LEAD_STEP_CHARS = 220;
+
+/**
+ * The book's opening diagram as text, for the chapters that continue its story.
+ *
+ * @returns Its explanation and numbered steps (branches after them), clipped to LEAD_TEXT_CHARS; empty when there is none.
+ */
+export function leadText(book: schema.Book): string {
+  const lead = leadOf(book);
+  if (!lead || lead.status !== "done") return "";
+  const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n)}…` : t);
+  const lines: string[] = [];
+  for (const b of lead.blocks) {
+    if (b.type === "markdown") lines.push(clip(b.md.replace(/\s+/g, " "), LEAD_STEP_CHARS * 2));
+    if (b.type !== "scene") continue;
+    lines.push(`Diagram "${b.scene.title}"`);
+    b.scene.steps.forEach((st, i) => lines.push(`${i + 1}. ${st.label}${st.payload ? ` [${st.payload}]` : ""}: ${clip(st.narration, LEAD_STEP_CHARS)}`));
+    for (const br of b.scene.branches ?? []) lines.push(`Branch "${br.label}": ${clip(br.description ?? "", LEAD_STEP_CHARS)}`);
+  }
+  return clip(lines.join("\n"), LEAD_TEXT_CHARS);
+}
+
+/** The first heading of a chapter when it only repeats the chapter's title. */
+export function dropTitleHeading(blockList: schema.Block[], title: string): schema.Block[] {
+  const key = (t: string) => t.toLowerCase().replace(/^(step|第)\s*\d+\s*[:：.、步]?\s*/i, "").replace(/[^\p{L}\p{N}]+/gu, "");
+  const first = blockList[0];
+  if (first?.type !== "markdown") return blockList;
+  const m = /^#{2,4}\s+(.+)(?:\n+|$)/.exec(first.md);
+  if (!m || key(m[1]!) !== key(title)) return blockList;
+  const rest = first.md.slice(m[0].length);
+  return rest.trim() ? [{ ...first, md: rest }, ...blockList.slice(1)] : blockList.slice(1);
+}
+
 /** A broad chapter has the sections of a book chapter; fewer than this is an overview. */
 export const MIN_BROAD_SECTIONS = 3;
 
@@ -1212,6 +1255,9 @@ export function chapterProblems(written: schema.Block[], book: Pick<schema.Book,
   const out: string[] = [];
   if (!written.some((b) => b.type === "scene")) out.push("the chapter needs at least one valid scene block");
   if (book.asks?.code && !written.some((b) => b.type === "code")) out.push("the reader asked for code: add at least one code block with real, runnable code");
+  const prose = written.map((b) => (b.type === "markdown" ? b.md : b.type === "callout" ? b.md : b.type === "scene" ? (b.scene?.steps ?? []).map((st) => st.narration).join("\n") : ""));
+  const masked = prose.join("\n").match(MASKED_TEXT);
+  if (masked) out.push(`text was cut where it reads "${masked[0].trim()}" (a credential-like phrase was masked): rephrase that sentence without a token, password or auth header value (write $API_TOKEN)`);
   if (book.broad) {
     const sections = written.filter((b) => b.type === "markdown").reduce((n, b) => n + (b.md.match(/^###\s/gm)?.length ?? 0), 0);
     if (sections < MIN_BROAD_SECTIONS) out.push(`a chapter of this book needs ${MIN_BROAD_SECTIONS} or more ### sections; it has ${sections}`);

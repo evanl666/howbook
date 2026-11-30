@@ -34,6 +34,9 @@ export function chapterCount(length: Length, broad?: boolean, asked?: number): s
 export const PLAN_RULES = `PLANNING RULES:
 - Plan from the reader's vantage point: start where they meet the thing in practice (for DNS, the app and the resolver on their own machine), then go inward and deeper.
 - Chapters do not overlap. Each topic, worked example, scenario, test or failure case belongs to exactly ONE chapter: list it in that chapter's "examples". Other chapters may refer back to it but never re-tell it.
+- An introduction or "just the essentials" book first teaches the subject's core parts and how they fit together (for Raft: the roles, terms, leader election, log replication, the safety rule), then at most the one or two edge cases that matter most. It never opens in the middle of a corner case.
+- The book keeps one story. The opening diagram's example continues through the chapters, each chapter taking it one step further. A chapter that needs another scenario changes one thing from the main story and says which; it never starts a new, incompatible history.
+- Anchor the book in the real world: plan where it names the real tools, products and projects, shows how the reader can observe it themselves (a real command and what its output looks like), and gives real magnitudes (sizes, timings, costs, counts) from sources.
 - Fix the book's facts once in "bible": the running example (the people, service names, domains, IPs, ports, paths, ids), versions, the language and module system of any code, and the decisions the book takes (e.g. "nginx runs in a container", "Linux 6.12"). Short "key: value" lines. Every chapter keeps to them, so pick realistic values that will work for the whole book.`;
 
 /** The plan's extra JSON fields, shared by every research prompt. */
@@ -45,6 +48,7 @@ function broadPlanRules(guide?: boolean): string {
   return `
 THIS IS A BROAD REQUEST. The reader wants a real book they can build from, not an overview. Plan for depth:
 - ${guide ? 'It is a STEP-BY-STEP GUIDE: every chapter is one step the reader follows in order, titled "Step N: <what you do>" (e.g. "Step 3: Give agents tools safely"). Each step builds on what the previous steps put in place, and says what exists at the end of it.' : "Order the chapters so each builds on the previous ones, like the parts of a good engineering book."}
+- The book covers the whole breadth of what was asked, not one use case of it. For a system, first list its major parts and concerns (for an enterprise agent platform: several agents and use cases on a shared runtime, a model gateway and routing, the tool/agent registry and gateway, identity and permissions, memory and retrieval, evaluation, observability, cost, governance and team ownership) and give each a home in the outline. A running example illustrates them; it never narrows the book to itself.
 - Cover every layer a practitioner has to decide on for this subject, each in its own chapter (for a system: requirements and the reference architecture, then each major subsystem, then security, testing/evaluation, operations and observability, rollout). Do not merge several layers into one vague chapter.
 - The book opens with a one-diagram overview the reader already sees, so the first chapter must not be only a high-level overview: make it concrete from the start (requirements, constraints, the reference architecture with real components).
 - For each chapter give 4 to 6 points that are concrete: named components, real products or open-source projects, decisions with their options, numbers and limits, failure modes. Not generic headings like "best practices".
@@ -112,7 +116,11 @@ export const SYSTEM = `You are HowBook, a world-class technical teacher and expl
 
 Principles:
 - Accuracy over everything. Never invent facts, numbers, file paths or APIs. When you infer a fact or a reason that the sources or code do not state, say so ("probably") or mark the scene step "inferred": true.
-- Do not hedge every sentence. When a chapter uses made-up example values (an IP, a user id), say once, where they first appear, that they are illustrative; then write plainly.
+- Do not hedge. The book says once, at its start, that its example values are made up; chapters never repeat it. No disclaimers about what was not run or checked, and never talk about your inputs (the transcript, the excerpt, the plan, "the sources given").
+- Write plainly: one idea per sentence, everyday words before terms, a concrete picture before the abstraction. A short clear paragraph beats a qualified one; a reader should not have to read a sentence twice.
+- Anchor it in the real world: name the real tools, products and projects that do this, show how to observe it (a real command and what its output looks like), and give real magnitudes (sizes, timings, costs, counts) from sources.
+- Give only final code. Never print a draft and then correct it in the text; a block that is a sketch says so in its caption.
+- Numbers in the running example add up (counts, ranges, sums, index spans): check them before you answer.
 - Start from something concrete (one real request, one real example), then generalize.
 - Explain WHY, not only WHAT: the problem each piece solves and what would break without it.
 - Use realistic, consistent example values (the same user id, the same URL) across a chapter.
@@ -139,6 +147,8 @@ Rules:
 - step kind: request, response, event, async, internal, error.
 - label: a short verb phrase or message name (max ~6 words). payload: the concrete data that travels, in code-ish form ("GET /orders/42  Cookie: sid=9f2c", "ClientHello{versions:[TLS1.3], key_share:x25519}"). Omit payload only when nothing concrete travels. At most ${schema.MAX_PAYLOAD_CHARS} characters: show the fields that matter at this step, not every field.
 - narration: what happens at this step AND why it matters. This is what the reader reads while the packet moves. Make each one teach something.
+- Actors are things that act or hold data (a process, a service, a table, a file, a person), never a concept or a rule. No step that only restates the text; show a decision rule in the text or a table instead.
+- Narration teaches; it never tells the reader how to use the player ("press play", "click").
 - Every step shows something new. Merge near-identical steps (the same message to several replicas or partitions, a retry that changes nothing) into one step that says how many. Never pad the path to reach a step count.
 - Numbers, names and ids in payloads, state and narration agree with each other and with the text around the scene.
 - state: what changes inside an actor because of this step (a row written, a cache filled, a key derived). Use it; it makes the scene feel alive.
@@ -250,6 +260,8 @@ export function chapterPrompt(args: {
   /** The plan's fixed facts every chapter keeps to. */
   bible?: string;
   asks?: Asks;
+  /** The opening diagram the reader already watched, as text. */
+  lead?: string;
 }): string {
   return `You are writing chapter ${args.chapterIndex + 1} of ${args.chapterCount} of the book "${args.bookTitle}".
 ${readerLine(args.level, args.knows, args.language, args.asks)}
@@ -257,7 +269,7 @@ ${readerLine(args.level, args.knows, args.language, args.asks)}
 The whole book plan (for context; write ONLY your chapter). Other chapters own the points and examples listed under them: do not re-tell those, refer back in one line at most.
 ${args.plan}
 ${args.bible?.trim() ? `\nTHE BOOK'S FIXED FACTS. Use them exactly (names, values, versions, decisions); extend them when you need something new, never contradict them:\n${args.bible.trim()}\n` : ""}
-YOUR CHAPTER:
+${args.lead?.trim() ? `THE OPENING DIAGRAM the reader has already watched. Do not walk through it again; continue its story, and when you refer to it, describe it exactly as it is:\n${args.lead.trim()}\n\n` : ""}YOUR CHAPTER:
 ${args.chapter}
 
 SOURCES you may cite (cite as [s1] in markdown, and in scene step refs):
@@ -492,7 +504,9 @@ export const SESSION_RULES = `THE SESSION is a numbered transcript of a coding a
 - Scenes replay what really happened, step by step, each step citing the [eN] it shows. Do not invent scenarios ("imagine a user who...") in place of the real steps; a hypothetical is allowed only after the real one, clearly labelled.
 - Cite the specific steps behind each claim, spread over the whole session, not one step for everything.
 - Look for the turning points: the plan it made, forks (where it chose between options or changed course), failures it hit and how it found and fixed them, and what it verified.
-- Teach the ideas underneath (the technique, the library, the design pattern) so the reader could do it themselves, not just a log of what happened.`;
+- Teach the ideas underneath (the technique, the library, the design pattern) so the reader could do it themselves, not just a log of what happened.
+- The subject is how the agent worked, not a tour of the code as it is now. Each section is a moment of the session: what the agent saw, what it tried, what it changed and how it checked. Show code only where it is what the agent read or changed at that moment.
+- When the plan names a result (a fix, a count, a verdict), find it in the transcript and tell it with its step; the result usually comes in the agent's messages a few steps after the request.`;
 
 /** The lead diagram of a coding-agent session: its key moves as a timeline. */
 export function sessionSketchPrompt(args: {

@@ -247,3 +247,47 @@ describe("sources a chapter reads on its own", () => {
     expect(generate.sourcesText([], ["s1"])).toContain("no sources");
   });
 });
+
+describe("second-round chapter fixes", () => {
+  const md = (text: string): schema.Block => ({ id: "md-1", type: "markdown", md: text }) as schema.Block;
+
+  it("rewrites custom cite ids in prose but leaves code indexes alone", () => {
+    const map = new Map([["dispatch-code", "s4"], ["i", "s5"], ["1", "s6"]]);
+    expect(generate.renameCites({ md: "The switch [dispatch-code] uses `a[1]` and `x[i]`." }, map)).toEqual({ md: "The switch [s4] uses `a[1]` and `x[i]`." });
+    expect(generate.renameCites({ md: "" }, map)).toEqual({ md: "" });
+  });
+
+  it("drops a first heading that only repeats the chapter title", () => {
+    expect(generate.dropTitleHeading([md("## Step 2: Cache the answer\n\nThe resolver keeps it.")], "Step 2: Cache the answer")).toEqual([md("The resolver keeps it.")]);
+    expect(generate.dropTitleHeading([md("### 缓存答案"), md("正文")], "第2步：缓存答案")).toEqual([md("正文")]);
+    expect(generate.dropTitleHeading([md("### Why TTLs exist\n\nText")], "Cache the answer")).toHaveLength(1);
+    expect(generate.dropTitleHeading([], "Anything")).toEqual([]);
+  });
+
+  it("flags text a provider masked as a secret", () => {
+    const scene = { id: "sc", type: "scene", scene: { id: "x", title: "t", layout: "sequence", actors: [], steps: [] } } as unknown as schema.Block;
+    expect(generate.chapterProblems([scene, md("Send the header ****** to the gateway.")], {}).join()).toContain("masked");
+    expect(generate.chapterProblems([scene, md("A **bold** word.")], {})).toEqual([]);
+  });
+
+  it("shows chapters the opening diagram's steps, and nothing when there is none", () => {
+    const lead = {
+      id: "c0", kind: "lead", title: "Lead", status: "done",
+      blocks: [{ id: "b", type: "scene", scene: { id: "x", title: "A lookup", layout: "sequence", actors: [], steps: [{ id: "s1", from: "a", to: "b", label: "Ask the resolver", narration: "The stub sends a query." }] } }],
+    } as unknown as schema.Chapter;
+    expect(generate.leadText({ chapters: [lead] } as unknown as schema.Book)).toContain("1. Ask the resolver: The stub sends a query.");
+    expect(generate.leadText({ chapters: [] } as unknown as schema.Book)).toBe("");
+  });
+
+  it("keeps a focused step and the agent's report after it when the transcript is cut", () => {
+    const steps: sessions.SessionStep[] = Array.from({ length: 400 }, (_, i) => ({ n: i + 1, kind: "tool", tool: "bash", text: `step ${i + 1} ${"x".repeat(200)}` }));
+    steps[0] = { n: 1, kind: "user", text: "fix the story bugs" };
+    steps[250] = { n: 251, kind: "user", text: "Luis says the move offer is ignored" };
+    steps[256] = { n: 257, kind: "agent", text: `Found it: the refusal was never stored. ${"Checked the save path. ".repeat(20)}FOCUS-RESULT` };
+    steps[399] = { n: 400, kind: "agent", text: "All done." };
+    expect(sessions.renderTranscript(steps, 12_000)).not.toContain("FOCUS-RESULT");
+    expect(sessions.renderTranscript(steps, 12_000, [251])).toContain("FOCUS-RESULT");
+    expect(sessions.focusWindows(steps, [])).toEqual(new Set());
+    expect(sessions.focusWindows(steps, [9999])).toEqual(new Set());
+  });
+});

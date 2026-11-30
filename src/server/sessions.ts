@@ -597,6 +597,34 @@ function line(s: SessionStep, textCap: number, resultCap: number): string {
   return `${head} TOOL ${s.tool}: ${clip(s.text, textCap)}${writes}${res}`;
 }
 
+/** Steps shown before a step the caller asked about: the request that led to it. */
+const FOCUS_BEFORE = 2;
+/** A step asked about is followed until the agent has spoken this many times: its result and its report. */
+const FOCUS_AGENT_REPLIES = 2;
+/** Nor further than this many steps, so one focus cannot take the whole budget. */
+const FOCUS_SPAN = 40;
+/** The detail level (index into DETAIL) for steps near a focus. */
+const FOCUS_DETAIL = 1;
+
+/**
+ * The step indexes around the steps a caller asked about (by step number): a little before each,
+ * and after it until the agent has reported back.
+ */
+export function focusWindows(steps: SessionStep[], focus: number[]): Set<number> {
+  const at = new Map(steps.map((s, i) => [s.n, i]));
+  const out = new Set<number>();
+  for (const n of focus) {
+    const start = at.get(n);
+    if (start === undefined) continue;
+    let replies = 0;
+    for (let i = Math.max(0, start - FOCUS_BEFORE); i < steps.length && i <= start + FOCUS_SPAN && replies < FOCUS_AGENT_REPLIES; i++) {
+      out.add(i);
+      if (i > start && steps[i]!.kind === "agent") replies++;
+    }
+  }
+  return out;
+}
+
 /** Detail levels tried from richest to leanest until the transcript fits. */
 const DETAIL = [
   [1500, 600],
@@ -648,17 +676,23 @@ export function spreadOrder(n: number): number[] {
  * @param steps - Parsed steps; may be empty.
  * @param budget - Maximum characters.
  */
-export function renderTranscript(steps: SessionStep[], budget = TRANSCRIPT_CHARS): string {
+export function renderTranscript(steps: SessionStep[], budget = TRANSCRIPT_CHARS, focus: number[] = []): string {
   if (!steps.length) return "(The session has no steps.)";
   const lastAgent = steps.map((s) => s.kind).lastIndexOf("agent");
   for (const [textCap, resultCap] of DETAIL) {
     const text = steps.map((s, i) => line(s, i === lastAgent ? Math.max(textCap, LAST_AGENT_CHARS) : textCap, resultCap)).join("\n");
     if (text.length <= budget) return text;
   }
-  // Still too long: keep prompts, failures, the agent's last word and what it said, then spread the
-  // rest evenly over the session, so the middle of a long session is not lost.
+  // Still too long: keep prompts, the steps the caller asked about with what followed them, the
+  // agent's last word, failures and what it said, then spread the rest evenly over the session, so
+  // the middle of a long session is not lost.
   const [textCap] = DETAIL[DETAIL.length - 1]!;
-  const lines = steps.map((s, i) => ({ s, text: i === lastAgent ? line(s, LAST_AGENT_CHARS, 0) : line(s, textCap, s.failed ? 160 : 0) }));
+  const [nearText, nearResult] = DETAIL[FOCUS_DETAIL]!;
+  const near = focusWindows(steps, focus);
+  const lines = steps.map((s, i) => ({
+    s,
+    text: i === lastAgent || (near.has(i) && s.kind === "agent") ? line(s, LAST_AGENT_CHARS, 0) : near.has(i) ? line(s, nearText, nearResult) : line(s, textCap, s.failed ? 160 : 0),
+  }));
   const keep = new Set<number>();
   let used = 0;
   const take = (i: number): void => {
@@ -666,7 +700,9 @@ export function renderTranscript(steps: SessionStep[], budget = TRANSCRIPT_CHARS
     keep.add(i);
     used += lines[i]!.text.length + 1;
   };
-  lines.forEach((l, i) => (l.s.kind === "user" || l.s.failed) && take(i));
+  lines.forEach((l, i) => l.s.kind === "user" && take(i));
+  for (const i of [...near].sort((a, b) => a - b)) take(i);
+  lines.forEach((l, i) => l.s.failed && take(i));
   if (lastAgent >= 0) take(lastAgent);
   lines.forEach((l, i) => l.s.kind === "agent" && take(i));
   for (const i of spreadOrder(lines.length)) take(i);
