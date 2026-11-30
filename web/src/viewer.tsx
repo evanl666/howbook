@@ -1,14 +1,17 @@
 /**
  * The read-only viewer for shared books: one HTML file with a book or a flow
  * inlined (`<script id="howbook-data">`), which plays offline with no server
- * and no model. Hosted on its own, it reads a shared link's secret gist named
- * after "#" (`#gist=owner/id`); the id never leaves the browser.
+ * and no model. Hosted on its own, it reads the book a link names after "#":
+ * a secret gist (`#gist=owner/id`, the id never leaves the browser) or a file
+ * on the same site (`#src=gallery/x.json`). With no link it shows the gallery
+ * of example books when the site has one (`gallery/index.json`).
  */
 import * as React from "react";
+import * as links from "../../src/shared/links";
 import * as look from "../../src/shared/look";
 import * as ReactDOM from "react-dom/client";
 import type * as schema from "../../src/shared/schema";
-import { BlockView } from "./components/Blocks";
+import { type BlockHandlers, BlockView } from "./components/Blocks";
 import { Markdown, MdContext } from "./components/Markdown";
 import { ScenePlayer } from "./components/ScenePlayer";
 import "./styles.css";
@@ -16,8 +19,18 @@ import "./styles.css";
 type Data = { kind: "book"; book: schema.Book } | { kind: "flow"; flow: schema.Flow };
 
 const REPO_URL = "https://github.com/evanl666/howbook";
-const GIST_HASH = /^#gist=([\w-]+)\/([0-9a-f]{8,})$/i;
-const GIST_FILE = "howbook.json";
+const GALLERY_INDEX = "gallery/index.json";
+
+/** One book in `gallery/index.json`, written by scripts/gallery.ts. */
+interface GalleryItem {
+  file: string;
+  title: string;
+  kind: "session" | "repo" | "question" | "article";
+  label: string;
+  blurb: string;
+  chapters: number;
+  diagrams: number;
+}
 
 function readData(): Data | null {
   const el = document.getElementById("howbook-data");
@@ -29,10 +42,15 @@ function readData(): Data | null {
   }
 }
 
-/** The raw gist a shared link points at, or null when the page has no link. */
-function gistUrl(hash: string): string | null {
-  const m = GIST_HASH.exec(hash.trim());
-  return m ? `https://gist.githubusercontent.com/${m[1]}/${m[2]}/raw/${GIST_FILE}` : null;
+/** The JSON a link points at (a gist or a file on this site), or null when the page has no link. */
+function dataLink(hash: string): string | null {
+  return links.gistDataUrl(hash) ?? links.srcDataUrl(window.location.href, hash);
+}
+
+/** Scrolls to a part of the book without touching "#", which holds the link to the book itself. */
+function jump(e: React.MouseEvent, id: string) {
+  e.preventDefault();
+  document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 function isData(x: unknown): x is Data {
@@ -40,7 +58,8 @@ function isData(x: unknown): x is Data {
   return (d?.kind === "book" && Array.isArray(d.book?.chapters)) || (d?.kind === "flow" && !!d.flow?.scene);
 }
 
-function Footer({ linked }: { linked?: boolean }) {
+/** `linked`: opened from a link, not a file. `home`: the gallery itself, which has no book to copy. */
+function Footer({ linked, home }: { linked?: boolean; home?: boolean }) {
   return (
     <div className="viewer-foot">
       Made with{" "}
@@ -48,7 +67,7 @@ function Footer({ linked }: { linked?: boolean }) {
         HowBook
       </a>{" "}
       · press space to play, ← → to step
-      <div className="viewer-import">{linked ? "Have HowBook? Paste this link into its box to keep your own copy you can edit and ask." : "Have HowBook? Drop this file on its home page to keep your own copy you can edit and ask."}</div>
+      {!home && <div className="viewer-import">{linked ? "Have HowBook? Paste this link into its box to keep your own copy you can edit and ask." : "Have HowBook? Drop this file on its home page to keep your own copy you can edit and ask."}</div>}
     </div>
   );
 }
@@ -126,10 +145,19 @@ function Sources({ sources }: { sources: schema.Source[] }) {
   );
 }
 
-function FlowView({ flow, linked }: { flow: schema.Flow; linked?: boolean }) {
+function BackToGallery() {
+  return (
+    <a className="viewer-back" href="#">
+      ← Gallery
+    </a>
+  );
+}
+
+function FlowView({ flow, linked, gallery }: { flow: schema.Flow; linked?: boolean; gallery?: boolean }) {
   return (
     <MdContext.Provider value={{ sources: flow.sources, glossary: [] }}>
       <div className="flow-page viewer">
+        {gallery && <BackToGallery />}
         <h1>{flow.title}</h1>
         {flow.intro && <Markdown md={flow.intro} className="flow-intro" />}
         {flow.scene && <ScenePlayer scene={flow.scene} autoPlay globalKeys hideTitle />}
@@ -140,8 +168,20 @@ function FlowView({ flow, linked }: { flow: schema.Flow; linked?: boolean }) {
   );
 }
 
-function BookView({ book, linked }: { book: schema.Book; linked?: boolean }) {
+/** In a book about a GitHub repo, code refs open those lines on GitHub at the book's commit; elsewhere they stay plain labels. */
+function codeOnGitHub(repo: schema.Book["repo"]): BlockHandlers | undefined {
+  if (!repo || !links.githubLines(repo, { file: "x", startLine: 1, endLine: 1 })) return undefined;
+  return {
+    onOpenCode: (ref) => {
+      const url = links.githubLines(repo, ref);
+      if (url) window.open(url, "_blank", "noopener");
+    },
+  };
+}
+
+function BookView({ book, linked, gallery }: { book: schema.Book; linked?: boolean; gallery?: boolean }) {
   const chapters = book.chapters.filter((c) => c.status === "done");
+  const handlers = codeOnGitHub(book.repo);
   return (
     <MdContext.Provider value={{ sources: book.sources, glossary: book.glossary }}>
       <div className="viewer-book">
@@ -149,7 +189,7 @@ function BookView({ book, linked }: { book: schema.Book; linked?: boolean }) {
           <div className="book-title">{book.title}</div>
           <div className="list" style={{ padding: 0 }}>
             {chapters.map((c, i) => (
-              <a key={c.id} className="item" href={`#ch-${c.id}`}>
+              <a key={c.id} className="item" href={`#ch-${c.id}`} onClick={(e) => jump(e, `ch-${c.id}`)}>
                 <span className="n">{i + 1}</span>
                 <span className="label">{c.title}</span>
               </a>
@@ -159,6 +199,7 @@ function BookView({ book, linked }: { book: schema.Book; linked?: boolean }) {
         <div className="reader">
           <div className="reader-col">
             <header className="book-cover">
+              {gallery && <BackToGallery />}
               <h1>{book.title}</h1>
               {book.subtitle && <p className="subtitle">{book.subtitle}</p>}
               <TagRow tags={book.tags} />
@@ -177,7 +218,7 @@ function BookView({ book, linked }: { book: schema.Book; linked?: boolean }) {
                 )}
                 {c.blocks.map((b) => (
                   <div key={b.id} className="block">
-                    <BlockView block={b} />
+                    <BlockView block={b} handlers={handlers} />
                   </div>
                 ))}
                 <ChapterExtras book={book} chapterId={c.id} />
@@ -215,37 +256,115 @@ function Message({ children }: { children: React.ReactNode }) {
   );
 }
 
+const KIND_ORDER: GalleryItem["kind"][] = ["session", "repo", "question", "article"];
+const KIND_HEADING: Record<GalleryItem["kind"], string> = {
+  session: "How a coding agent built it",
+  repo: "How a repo works",
+  question: "Questions",
+  article: "Articles",
+};
+
+function Gallery({ items }: { items: GalleryItem[] }) {
+  return (
+    <div className="viewer gallery">
+      <header className="gallery-head">
+        <h1>HowBook gallery</h1>
+        <p className="muted">
+          Books made with HowBook: what a coding agent actually did, how well-known repos work, and big questions answered step by step. Every diagram plays; press space.
+        </p>
+        <a className="gallery-get" href={REPO_URL}>
+          Get HowBook
+        </a>
+      </header>
+      {KIND_ORDER.map((kind) => {
+        const group = items.filter((i) => i.kind === kind);
+        if (!group.length) return null;
+        return (
+          <section key={kind} className="gallery-group">
+            <h2>{KIND_HEADING[kind]}</h2>
+            <div className="gallery-grid">
+              {group.map((i) => (
+                <a key={i.file} className="gallery-card" href={`#src=gallery/${i.file}`}>
+                  <span className="gallery-label">{i.label}</span>
+                  <b>{i.title}</b>
+                  <span className="gallery-blurb">{i.blurb}</span>
+                  <span className="small muted">
+                    {i.chapters === 1 ? "1 chapter" : `${i.chapters} chapters`} · {i.diagrams === 1 ? "1 diagram" : `${i.diagrams} diagrams`}
+                  </span>
+                </a>
+              ))}
+            </div>
+          </section>
+        );
+      })}
+      <Footer home />
+    </div>
+  );
+}
+
+function useHash(): string {
+  const [hash, setHash] = React.useState(window.location.hash);
+  React.useEffect(() => {
+    const on = () => setHash(window.location.hash);
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
+  return hash;
+}
+
 function Viewer() {
   const inline = React.useMemo(readData, []);
-  const link = inline ? null : gistUrl(window.location.hash);
-  const [state, setState] = React.useState<{ data?: Data; error?: string }>({});
+  const hash = useHash();
+  const link = inline ? null : dataLink(hash);
+  const fromSite = !!link && !!links.srcPath(hash);
+  const [state, setState] = React.useState<{ link?: string; data?: Data; error?: string }>({});
+  const [gallery, setGallery] = React.useState<GalleryItem[] | null | undefined>(undefined);
 
   React.useEffect(() => {
     if (!link) return;
     let live = true;
+    setState({ link });
     fetch(link)
       .then(async (res) => {
-        if (res.status === 404) throw new Error("This link no longer works. The book was unpublished.");
+        if (res.status === 404) throw new Error(fromSite ? "This book isn't here any more." : "This link no longer works. The book was unpublished.");
         if (!res.ok) throw new Error(`GitHub answered ${res.status}. Try again in a minute.`);
         const data: unknown = await res.json().catch(() => null);
         if (!isData(data)) throw new Error("This link doesn't hold a HowBook.");
         return data;
       })
-      .then((data) => live && setState({ data }))
-      .catch((e: Error) => live && setState({ error: e instanceof TypeError ? "Couldn't reach GitHub. Check your connection." : e.message }));
+      .then((data) => {
+        if (!live) return;
+        setState({ link, data });
+        window.scrollTo(0, 0);
+      })
+      .catch((e: Error) => live && setState({ link, error: e instanceof TypeError ? "Couldn't reach GitHub. Check your connection." : e.message }));
     return () => void (live = false);
-  }, [link]);
+  }, [link, fromSite]);
 
-  const data = inline ?? state.data;
   React.useEffect(() => {
-    if (data) document.title = `${data.kind === "book" ? data.book.title : data.flow.title} · HowBook`;
+    if (inline || link || gallery !== undefined) return;
+    fetch(GALLERY_INDEX)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((d: { books?: GalleryItem[] } | null) => setGallery(Array.isArray(d?.books) && d.books.length ? d.books : null))
+      .catch(() => setGallery(null));
+  }, [inline, link, gallery]);
+
+  const data = inline ?? (state.link === link ? state.data : undefined);
+  React.useEffect(() => {
+    document.title = data ? `${data.kind === "book" ? data.book.title : data.flow.title} · HowBook` : "HowBook";
   }, [data]);
 
-  if (data) return data.kind === "flow" ? <FlowView flow={data.flow} linked={!inline} /> : <BookView book={data.book} linked={!inline} />;
-  if (state.error)
+  if (data)
+    return data.kind === "flow" ? (
+      <FlowView flow={data.flow} linked={!inline} gallery={fromSite} />
+    ) : (
+      <BookView book={data.book} linked={!inline} gallery={fromSite} />
+    );
+  if (link && state.link === link && state.error)
     return (
       <Message>
         <div className="error-line">{state.error}</div>
+        {fromSite && <BackToGallery />}
       </Message>
     );
   if (link)
@@ -254,6 +373,8 @@ function Viewer() {
         <span className="muted">Opening the book…</span>
       </Message>
     );
+  if (gallery) return <Gallery items={gallery} />;
+  if (gallery === undefined) return null;
   return (
     <Message>
       <b>HowBook viewer</b>

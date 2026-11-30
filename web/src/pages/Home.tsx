@@ -1,4 +1,5 @@
 import * as React from "react";
+import * as links from "../../../src/shared/links";
 import * as look from "../../../src/shared/look";
 import type * as schema from "../../../src/shared/schema";
 import * as api from "../lib/api";
@@ -26,8 +27,6 @@ const NARROW = "(max-width: 860px)";
 const MERMAID_START = /^\s*(sequenceDiagram|flowchart\s|graph\s)/;
 const GITHUB_REPO = /^(https?:\/\/)?(www\.)?github\.com\/[\w.-]+\/[\w.-]+(\.git)?(\/tree\/[^/\s]+)?\/?$/i;
 const LINK = /^https?:\/\/\S+$/i;
-/** A HowBook share link (the viewer with `#gist=owner/id`) or the gist page itself. */
-const SHARE_LINK = /^\S*#gist=[\w-]+\/[0-9a-f]{8,}\s*$|^https?:\/\/gist\.github\.com\/[\w-]+\/[0-9a-f]{8,}\/?\s*$/i;
 const HTML_FILE = /\.html?$/i;
 const LOCAL_PATH = /^(~|\/)[^\n]*$/;
 /** Text files dropped on the box are read in as material, like pasted text. */
@@ -60,7 +59,7 @@ function folderName(cwd: string): string {
 export function detect(text: string): Kind {
   const t = text.trim();
   if (MERMAID_START.test(t)) return "mermaid";
-  if (SHARE_LINK.test(t)) return "shareLink";
+  if (links.isShareLink(t)) return "shareLink";
   if (GITHUB_REPO.test(t)) return "github";
   if (LINK.test(t)) return "link";
   if (LOCAL_PATH.test(t)) return /\.jsonl$/i.test(t) ? "sessionFile" : "folder";

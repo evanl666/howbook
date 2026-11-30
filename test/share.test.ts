@@ -2,8 +2,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vitest from "vitest";
+import * as links from "../src/shared/links";
 import * as schema from "../src/shared/schema";
 import * as exporter from "../src/server/export";
+import * as gallery from "../src/server/gallery";
 import * as share from "../src/server/share";
 
 const { describe, it, expect } = vitest;
@@ -188,6 +190,27 @@ describe("links", () => {
     expect(() => share.dataUrl("not a link")).toThrow(share.ShareError);
   });
 
+  it("opens #src= links to a book on the viewer's own site, and nothing that leaves it", () => {
+    const page = "https://evanl666.github.io/howbook/#src=gallery/micrograd.json";
+    expect(share.isShareLink(page)).toBe(true);
+    expect(share.dataUrl(page)).toBe("https://evanl666.github.io/howbook/gallery/micrograd.json");
+    expect(links.srcDataUrl("http://localhost:4173/#src=gallery/a_b-1.json")).toBe("http://localhost:4173/gallery/a_b-1.json");
+    for (const bad of ["#src=../secret.json", "#src=gallery/../../x.json", "#src=//evil.com/x.json", "#src=/etc/x.json", "#src=https://evil.com/x.json", "#src=gallery/x.html", "#src=gallery/x.json?y"]) {
+      expect(links.srcDataUrl(`https://evanl666.github.io/howbook/${bad}`), bad).toBeNull();
+      expect(share.isShareLink(`https://evanl666.github.io/howbook/${bad}`), bad).toBe(false);
+    }
+    expect(links.srcDataUrl("file:///tmp/#src=gallery/x.json")).toBeNull();
+  });
+
+  it("links code refs to GitHub only for a repo that came from GitHub", () => {
+    const ref = { file: "micrograd/engine.py", startLine: 13, endLine: 33 };
+    expect(links.githubLines({ name: "karpathy/micrograd", head: "7bc720e" }, ref)).toBe("https://github.com/karpathy/micrograd/blob/7bc720e/micrograd/engine.py#L13-L33");
+    expect(links.githubLines({ name: "karpathy/micrograd", head: "7bc720e" }, { ...ref, endLine: 13 })).toMatch(/#L13$/);
+    expect(links.githubLines({ name: "app", head: "7bc720e" }, ref)).toBeNull();
+    expect(links.githubLines({ name: "karpathy/micrograd" }, ref)).toBeNull();
+    expect(links.githubLines(undefined, ref)).toBeNull();
+  });
+
   it("downloads a link's gist and explains a link that was unpublished", async () => {
     const seen: string[] = [];
     vitest.vi.stubGlobal("fetch", async (url: string) => {
@@ -294,5 +317,35 @@ describe("share routes", () => {
     expect(removed.data.book.published).toBeUndefined();
     expect(fs.readFileSync(log, "utf8").trim().split("\n")).toEqual(["api gists --input -", "api -X DELETE gists/0123456789abcdef"]);
     delete process.env.HOWBOOK_GH;
+  });
+});
+
+describe("gallery", () => {
+  it("publishes a book like a private share link, with a card for the index", () => {
+    const book = sampleBook();
+    book.chapters.push({ ...book.chapters[0]!, id: "ch-2", status: "writing", blocks: [] });
+    const { item, data } = gallery.entry(book, "login.json", new Date(AT));
+    expect(item).toEqual({ file: "login.json", title: book.title, kind: "session", label: "Claude Code session", blurb: expect.any(String), chapters: 1, diagrams: 0 });
+    expect(item.blurb).not.toMatch(/\[e1\]|`|\/Users\/alice/);
+    expect(data.book.notes).toEqual([]);
+    expect(data.book.tags).toEqual([]);
+    expect(JSON.stringify(data)).not.toMatch(/\/Users\/alice|sk-proj-|ghp_/);
+  });
+
+  it("labels each kind of book and refuses one with nothing finished", () => {
+    const book = sampleBook();
+    expect(gallery.label({ ...book, mode: "repo", repo: { root: "", name: "karpathy/micrograd" } })).toBe("karpathy/micrograd");
+    expect(gallery.label({ ...book, mode: "topic" })).toBe("Question");
+    expect(gallery.label({ ...book, mode: "text", sources: [{ id: "s1", title: "x", url: "https://www.anthropic.com/research/x", kind: "web" }] })).toBe("anthropic.com");
+    expect(gallery.label({ ...book, mode: "text", sources: [] })).toBe("Article");
+    expect(() => gallery.entry({ ...book, chapters: [] }, "x.json")).toThrow(/no finished chapter/);
+  });
+
+  it("clips a blurb at a word, and leaves a short one alone", () => {
+    expect(gallery.clip("short")).toBe("short");
+    expect(gallery.clip("")).toBe("");
+    const long = gallery.clip("word ".repeat(60));
+    expect(long.length).toBeLessThanOrEqual(gallery.BLURB_CHARS);
+    expect(long).toMatch(/word…$/);
   });
 });

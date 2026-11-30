@@ -10,6 +10,8 @@
     "start": "node dist/cli.js",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "gallery": "tsx scripts/gallery.ts",
+    "pages": "vite build --config vite.viewer.config.ts && node scripts/pages.mjs",
     "prepare": "npm run build"
   },
   "keywords": [
