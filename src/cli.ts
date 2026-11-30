@@ -187,7 +187,8 @@ async function main(): Promise<number> {
     const { book } = (await post(base, "/api/books", { mode: "session", sessionFile: file, prompt: rest.slice(1).join(" "), ...common })) as { book: { id: string } };
     item = { kind: "books", id: book.id };
   } else if (command === "repo") {
-    const root = expandHome(rest[0] ?? ".");
+    const arg = rest[0] ?? ".";
+    const root = GITHUB_REPO.test(arg.trim()) ? arg.trim() : expandHome(arg);
     const { book } = (await post(base, "/api/books", { mode: "repo", repoRoot: root, prompt: rest.slice(1).join(" "), ...common })) as { book: { id: string } };
     item = { kind: "books", id: book.id };
   } else if (command === "text") {

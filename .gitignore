@@ -3,3 +3,4 @@ dist
 .howbook-test
 *.log
 .DS_Store
+_site/

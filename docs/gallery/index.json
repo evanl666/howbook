@@ -1,0 +1,112 @@
+{
+  "books": [
+    {
+      "file": "claude-rate-limiter.json",
+      "title": "The Burst Limit, Token by Token",
+      "kind": "session",
+      "label": "Claude Code session",
+      "blurb": "Understand how one capacity number bounds bursts, then rebuild, test and extend the limiter yourself.",
+      "chapters": 7,
+      "diagrams": 12
+    },
+    {
+      "file": "codex-lru-cache.json",
+      "title": "How Codex built an LRU cache with TTL",
+      "kind": "session",
+      "label": "Codex session",
+      "blurb": "You asked for an LRU cache with TTL in Python, with pytest tests to run and any failures fixed. Codex inspected the folder, then wrote a cache that purges…",
+      "chapters": 1,
+      "diagrams": 1
+    },
+    {
+      "file": "copilot-chinese-slugs.json",
+      "title": "How GitHub Copilot kept Chinese in slugs",
+      "kind": "session",
+      "label": "GitHub Copilot session",
+      "blurb": "The request was a TypeScript slugify that handles Unicode, accents and Chinese characters, with node:test tests run until any failures are fixed. The agent's…",
+      "chapters": 1,
+      "diagrams": 1
+    },
+    {
+      "file": "micrograd.json",
+      "title": "micrograd, Node by Node",
+      "kind": "repo",
+      "label": "karpathy/micrograd",
+      "blurb": "How about 150 lines of Python turn ordinary arithmetic into backpropagation and a trainable neural net",
+      "chapters": 1,
+      "diagrams": 1
+    },
+    {
+      "file": "nanogpt.json",
+      "title": "nanoGPT: One Training Run",
+      "kind": "repo",
+      "label": "karpathy/nanoGPT",
+      "blurb": "nanoGPT is a compact PyTorch repo for training and finetuning GPTs: train.py holds the loop, model.py the network, and sample.py generates text. The README…",
+      "chapters": 1,
+      "diagrams": 1
+    },
+    {
+      "file": "openai-swarm.json",
+      "title": "How Swarm Hands Off Agents",
+      "kind": "repo",
+      "label": "openai/swarm",
+      "blurb": "Swarm is OpenAI's experimental, educational framework for multi-agent orchestration on top of the Chat Completions API; its README now points production users…",
+      "chapters": 1,
+      "diagrams": 1
+    },
+    {
+      "file": "p-limit.json",
+      "title": "How p-limit gates concurrency",
+      "kind": "repo",
+      "label": "sindresorhus/p-limit",
+      "blurb": "p-limit caps how many promise-returning functions run at once, and its core is one file, index.js, built from a FIFO queue (yocto-queue), a counter…",
+      "chapters": 1,
+      "diagrams": 1
+    },
+    {
+      "file": "coding-agent-tool-loop.json",
+      "title": "Inside a Coding Agent's Tool Loop",
+      "kind": "question",
+      "label": "Question",
+      "blurb": "Watch a coding agent fix one failing auth test over four model calls: three that request tools and one that answers. The thing to notice is that the model…",
+      "chapters": 1,
+      "diagrams": 1
+    },
+    {
+      "file": "https.json",
+      "title": "How HTTPS Builds a Secure Connection",
+      "kind": "question",
+      "label": "Question",
+      "blurb": "Follow a browser opening https://shop.example.com/orders/42 over TCP with a full TLS 1.3 handshake, from the first key share to the first encrypted HTTP…",
+      "chapters": 1,
+      "diagrams": 1
+    },
+    {
+      "file": "git-commit.json",
+      "title": "How Git Stores a Commit",
+      "kind": "question",
+      "label": "Question",
+      "blurb": "You'll watch test.txt change and new.txt appear, then get committed on master. Git stores snapshots as content-addressed objects: blobs, trees and a commit…",
+      "chapters": 1,
+      "diagrams": 1
+    },
+    {
+      "file": "database-index-zh.json",
+      "title": "数据库索引如何让查询变快",
+      "kind": "question",
+      "label": "Question",
+      "blurb": "你将看到 PostgreSQL 在一张假设有 1000 万行、约 125,000 个 8 KB page 的 orders 表里查一个用户的 3 笔订单。盯住 读了几个 page：B-tree 每下降一层就排除掉绝大部分 key，再用 TID 直接跳到目标行。两条分支展示匹配行太多时为什么弃用索引，以及…",
+      "chapters": 1,
+      "diagrams": 1
+    },
+    {
+      "file": "building-effective-agents.json",
+      "title": "Building Effective AI Agents",
+      "kind": "article",
+      "label": "anthropic.com",
+      "blurb": "You'll follow one agent as it fixes a scikit-learn bug: RidgeClassifierCV rejects storecvvalues with a TypeError, an example from Anthropic's SWE-bench…",
+      "chapters": 1,
+      "diagrams": 1
+    }
+  ]
+}

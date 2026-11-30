@@ -1,5 +1,6 @@
-# Hosts the read-only book viewer that share links open (https://evanl666.github.io/howbook/#gist=…).
-# It is a static page: the book itself stays in the sharer's secret gist and is fetched by the reader's browser.
+# Hosts the read-only book viewer that share links open (https://evanl666.github.io/howbook/#gist=…),
+# and the gallery of example books next to it (docs/gallery, opened as #src=gallery/<name>.json).
+# It is a static page: a shared book stays in the sharer's secret gist and is fetched by the reader's browser.
 name: Viewer
 on:
   push:
@@ -26,7 +27,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx vite build --config vite.viewer.config.ts
-      - run: mkdir -p _site && cp dist/viewer/viewer.html _site/index.html && touch _site/.nojekyll
+      - run: node scripts/pages.mjs
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

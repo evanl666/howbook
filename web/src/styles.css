@@ -859,3 +859,21 @@ button.danger-fill { background: var(--red); color: #fff; }
   .session-row .agent-badge { justify-self: start; }
   .session-row .go { display: none; }
 }
+
+/* Hosted gallery of example books */
+.viewer-back { display: inline-block; margin-bottom: 12px; font-size: var(--small); color: var(--muted); text-decoration: none; }
+.viewer-back:hover { color: var(--text); }
+.gallery { max-width: 1040px; }
+.gallery-head { display: grid; gap: 10px; justify-items: start; margin: 24px 0 36px; }
+.gallery-head h1 { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.01em; }
+.gallery-head p { margin: 0; max-width: 620px; line-height: 1.55; }
+.gallery-get { margin-top: 4px; padding: 6px 14px; border-radius: var(--radius); background: var(--text); color: var(--bg); font-weight: 500; text-decoration: none; }
+.gallery-get:hover { opacity: 0.88; }
+.gallery-group { margin-bottom: 32px; }
+.gallery-group h2 { margin: 0 0 12px; font-size: var(--small); font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.gallery-card { display: grid; gap: 6px; align-content: start; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--card); color: var(--text); text-decoration: none; transition: border-color 0.12s var(--ease), box-shadow 0.12s var(--ease); }
+.gallery-card:hover { border-color: var(--accent); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06); }
+.gallery-card b { font-size: var(--title); font-weight: 600; line-height: 1.35; }
+.gallery-label { font-size: var(--small); color: var(--accent); font-weight: 500; }
+.gallery-blurb { color: var(--soft); line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }

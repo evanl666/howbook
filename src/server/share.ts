@@ -6,6 +6,7 @@
  */
 import * as childProcess from "node:child_process";
 import * as os from "node:os";
+import * as links from "../shared/links";
 import * as schema from "../shared/schema";
 import * as exporter from "./export";
 import * as inputs from "./inputs";
@@ -14,7 +15,7 @@ import * as blocks from "./pipeline/blocks";
 /** Bumped when the shared JSON changes shape in a way older importers can't read. */
 export const SHARE_FORMAT = 1;
 /** The gist file the hosted viewer and the importer read. */
-export const GIST_FILE = "howbook.json";
+export const GIST_FILE = links.GIST_FILE;
 /** The read-only viewer on HowBook's GitHub Pages; it only fetches the gist named after `#`. */
 export const DEFAULT_VIEWER_URL = "https://evanl666.github.io/howbook/";
 /** A gist upload of a long book (about 1 MB) over a slow link, with room to spare. */
@@ -306,20 +307,16 @@ export function toLocalBook(data: ReturnType<typeof readShared>, link?: string, 
   return schema.Book.parse(b);
 }
 
-const GIST_HASH = /#gist=([\w-]+)\/([0-9a-f]{8,})/i;
-const GIST_PAGE = /^https?:\/\/gist\.github\.com\/([\w-]+)\/([0-9a-f]{8,})/i;
-
-/** True for a HowBook share link or a gist page: the home box imports these instead of reading them as articles. */
+/** True for a HowBook share link or a gist page. */
 export function isShareLink(text: string): boolean {
-  const t = text.trim();
-  return GIST_HASH.test(t) || GIST_PAGE.test(t);
+  return links.isShareLink(text);
 }
 
-/** Where to download a shared link's data: a gist's raw JSON, or the URL itself (a hosted HTML file). */
+/** Where to download a shared link's data: a gist's raw JSON, a `#src=` book's JSON, or the URL itself (a hosted HTML file). */
 export function dataUrl(link: string): string {
   const t = link.trim();
-  const m = GIST_HASH.exec(t) ?? GIST_PAGE.exec(t);
-  if (m) return `https://gist.githubusercontent.com/${m[1]}/${m[2]}/raw/${GIST_FILE}`;
+  const data = links.gistDataUrl(t) ?? links.srcDataUrl(t);
+  if (data) return data;
   if (!/^https?:\/\//i.test(t)) throw new ShareError("Paste a HowBook share link, or drop the shared .html file.");
   return t;
 }
