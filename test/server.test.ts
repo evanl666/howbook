@@ -44,7 +44,8 @@ describe("API with the mock provider", () => {
       const r = await call("GET", `/api/books/${id}`);
       return r.data.book.status === "ready" ? r.data.book : undefined;
     });
-    expect(book.chapters).toHaveLength(2);
+    // It opens with the overview diagram, then the planned chapters continue its example.
+    expect(book.chapters.map((c: any) => c.kind ?? "chapter")).toEqual(["lead", "chapter", "chapter"]);
     expect(book.chapters.every((c: any) => c.status === "done")).toBe(true);
     const scene = book.chapters[0].blocks.find((b: any) => b.type === "scene");
     expect(scene.scene.branches[0].id).toBe("wrong-password");
@@ -75,7 +76,7 @@ describe("API with the mock provider", () => {
     expect((await call("GET", "/api/review?all=1")).data.cards).toHaveLength(1);
 
     const list = await call("GET", "/api/books");
-    expect(list.data.books[0]).toMatchObject({ id, chapterCount: 2, sceneCount: 2, noteCount: 1 });
+    expect(list.data.books[0]).toMatchObject({ id, chapterCount: 2, sceneCount: 3, noteCount: 1 });
   });
 
   it("rejects an empty topic with a plain reason", async () => {
@@ -232,6 +233,7 @@ describe("keeping a knowledge base (bug bash regressions)", () => {
       return b.status === "ready" && !b.revising.some((x: any) => !x.error) ? b : undefined;
     });
   const bodyChapter = (b: any) => b.chapters.find((c: any) => c.kind !== "lead");
+  const chaptersOf = (b: any) => b.chapters.filter((c: any) => c.kind !== "lead");
   const blockIn = (b: any, blockId: string) => b.chapters.flatMap((c: any) => c.blocks).find((x: any) => x.id === blockId);
 
   it("tags a book, a chapter and a note; tags survive a refine and a revise and filter search and the library", async () => {
@@ -446,7 +448,7 @@ describe("keeping a knowledge base (bug bash regressions)", () => {
     const original = mockProvider.complete.bind(mockProvider);
     const slowly = (o: Opts) => new Promise<Result>((r) => setTimeout(() => r(original(o)), 80));
     const spy = vi.spyOn(mockProvider, "complete").mockImplementation((o: Opts) =>
-      o.prompt.includes("Name the learning book") ? json({ title: "Designing agent systems" })() : slowly(o),
+      o.prompt.includes("Read what they ask for") ? json({ title: "Designing agent systems" })() : slowly(o),
     );
     try {
       const created = (await call("POST", "/api/books", { mode: "topic", prompt: question, level: "beginner", depth: "full" })).data.book;
@@ -510,29 +512,29 @@ describe("keeping a knowledge base (bug bash regressions)", () => {
         const id = await newBook("outline edits");
         const planned = await until(async () => {
           const b = (await call("GET", `/api/books/${id}`)).data.book;
-          return b.chapters.length === 2 && b.chapters.every((c: any) => c.status === "writing") ? b : undefined;
+          return chaptersOf(b).length === 2 && chaptersOf(b).every((c: any) => c.status === "writing") ? b : undefined;
         });
         const added = (await call("POST", `/api/books/${id}/chapters`, { title: "Cost control", goal: "Budget each tenant" })).data.book;
-        const extra = (await call("POST", `/api/books/${id}/chapters`, { title: "Drop me", after: planned.chapters[0].id })).data.book;
-        expect(extra.chapters.map((c: any) => c.title)).toEqual(["The big picture", "Drop me", "Sessions and cookies", "Cost control"]);
-        const cost = added.chapters[2];
+        const extra = (await call("POST", `/api/books/${id}/chapters`, { title: "Drop me", after: chaptersOf(planned)[0].id })).data.book;
+        expect(chaptersOf(extra).map((c: any) => c.title)).toEqual(["The big picture", "Drop me", "Sessions and cookies", "Cost control"]);
+        const cost = chaptersOf(added)[2];
         const renamed = (await call("PATCH", `/api/books/${id}/chapters/${cost.id}`, { title: "Cost control and budgets" })).data.book;
         expect(renamed.chapters.find((c: any) => c.id === cost.id).plan).toContain("Title: Cost control and budgets");
-        const dropId = extra.chapters[1].id;
-        expect((await call("DELETE", `/api/books/${id}/chapters/${dropId}`)).data.book.chapters.length).toBe(3);
+        const dropId = chaptersOf(extra)[1].id;
+        expect(chaptersOf((await call("DELETE", `/api/books/${id}/chapters/${dropId}`)).data.book).length).toBe(3);
         expect((await call("POST", `/api/books/${id}/chapters`, { title: "  " })).status).toBe(409);
         release();
         return ready(id);
       },
     );
-    expect(book.chapters.map((c: any) => [c.title, c.status])).toEqual([
+    expect(chaptersOf(book).map((c: any) => [c.title, c.status])).toEqual([
       ["The big picture", "done"],
       ["Sessions and cookies", "done"],
       ["Cost control and budgets", "done"],
     ]);
     expect(written).toContain("Title: Cost control and budgets");
     expect(written.some((w) => w.includes("Drop me"))).toBe(false);
-    expect((await call("DELETE", `/api/books/${book.id}/chapters/${book.chapters[0].id}`)).status).toBe(409);
+    expect((await call("DELETE", `/api/books/${book.id}/chapters/${chaptersOf(book)[0].id}`)).status).toBe(409);
 
     const more = await call("POST", `/api/books/${book.id}/chapters`, { title: "Rollout" });
     expect(more.data.book.status).toBe("writing");

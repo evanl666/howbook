@@ -103,6 +103,26 @@ function zodMessage(err: { issues: { path: PropertyKey[]; message: string }[] })
     .join("; ");
 }
 
+/** A markdown link reference definition ("[s1]: https://..."), which would turn a citation into a plain link. */
+const LINK_DEFINITION = /^ {0,3}\[[^\]\n]+\]:\s*(<[^>]*>|\S+)(\s+("[^"]*"|'[^']*'|\([^)]*\)))?\s*$/;
+const FENCE = /^ {0,3}(```|~~~)/;
+
+/**
+ * Drops markdown link reference definitions outside code fences. Models add them as a
+ * reference list at the end; they hide the line and make "[s1]" a link instead of a citation.
+ *
+ * @param md Markdown text; may be empty.
+ * @returns The text without definition lines and without the blank lines they leave at the end.
+ */
+export function stripLinkDefinitions(md: string): string {
+  let fenced = false;
+  const kept = md.split("\n").filter((l) => {
+    if (FENCE.test(l)) fenced = !fenced;
+    return fenced || !LINK_DEFINITION.test(l);
+  });
+  return kept.join("\n").replace(/\s+$/, "");
+}
+
 /**
  * Validates and repairs a list of raw blocks from the model.
  *
@@ -143,6 +163,11 @@ export function normalizeBlocks(raw: unknown, ctx: BlockContext): NormalizedBloc
       return;
     }
     let block = parsed.data;
+    if (block.type === "markdown" || block.type === "callout") {
+      const md = stripLinkDefinitions(block.md);
+      if (!md.trim() && block.type === "markdown") return;
+      block = { ...block, md };
+    }
 
     if (block.type === "scene") {
       const checked = scene.validateScene(block.scene, { sourceIds: ctx.sourceIds, fileLines });

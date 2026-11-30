@@ -1,0 +1,157 @@
+// Regressions from the live quality matrix (qa/): reading what a request asks for, keeping a
+// long session's middle, and the checks that send a plan or chapter back for repair.
+import * as vitest from "vitest";
+import * as scope from "../src/server/pipeline/scope";
+import * as generate from "../src/server/pipeline/generate";
+import * as prompts from "../src/server/pipeline/prompts";
+import * as blocks from "../src/server/pipeline/blocks";
+import * as sessions from "../src/server/sessions";
+import * as sceneLib from "../src/shared/scene";
+import type * as schema from "../src/shared/schema";
+
+const { describe, it, expect } = vitest;
+
+describe("reading a request's intent from its wording", () => {
+  it("hears a beginner in Chinese and keeps a mechanism question as one diagram", () => {
+    const zh = scope.readIntent("给完全没有基础的新手讲讲大语言模型是怎么训练出来的，要通俗易懂");
+    expect(zh.level).toBe("beginner");
+    const url = scope.readIntent("What happens when you type a URL into the browser and press Enter? Explain it for a beginner.");
+    expect([url.level, url.book]).toEqual(["beginner", false]);
+  });
+
+  it("makes a short intro with a chapter limit a book of that many chapters", () => {
+    const raft = scope.readIntent("Give me a short intro to Raft consensus, just the essentials, no more than 3 chapters");
+    expect(raft).toMatchObject({ book: true, short: true, chapters: 3 });
+  });
+
+  it("hears an expert and a focus, and a focus makes a book", () => {
+    const mvcc = scope.readIntent("Explain how Postgres MVCC works for an expert audience. Focus on VACUUM and transaction ID wraparound.");
+    expect(mvcc).toMatchObject({ book: true, level: "expert" });
+    expect(mvcc.focus).toContain("VACUUM");
+  });
+
+  it("hears a code ask and a step-by-step guide", () => {
+    expect(scope.readIntent("Teach me how to build a production rate limiter in Go, with code")).toMatchObject({ book: true, code: true });
+    expect(scope.readIntent("手把手教我用 Docker 和 Nginx 把一个 Node.js 应用部署到云服务器上，带 HTTPS")).toMatchObject({ book: true, stepByStep: true });
+  });
+
+  it("asks for nothing when the request is empty or one word", () => {
+    expect(scope.readIntent("")).toMatchObject({ book: false, short: false, code: false, focus: "", chapters: undefined, level: undefined });
+    expect(scope.readIntent("Kafka")).toMatchObject({ book: false, focus: "", chapters: undefined });
+  });
+
+  it("reads chapter counts in words, digits and Chinese numerals, and ignores ones out of range", () => {
+    expect(scope.chaptersAsked("in five chapters")).toBe(5);
+    expect(scope.chaptersAsked("4 chapters please")).toBe(4);
+    expect(scope.chaptersAsked("分三章讲")).toBe(3);
+    expect(scope.chaptersAsked("in 40 chapters")).toBeUndefined();
+    expect(scope.chaptersAsked("")).toBeUndefined();
+  });
+});
+
+const topicBook = (over: Partial<schema.Book> = {}): schema.Book =>
+  ({ mode: "topic", depth: "quick", level: "intermediate", levelAuto: true, length: "standard", sources: [], chapters: [], ...over }) as schema.Book;
+
+describe("applying the model's reading of a request", () => {
+  it("turns a quick book into a full step-by-step guide for a beginner, and says so", () => {
+    const b = topicBook();
+    const said = generate.applyIntent(b, { book: true, broad: true, stepByStep: true, level: "beginner", chapters: null }, { depth: false, length: false });
+    expect([b.depth, b.broad, b.guide, b.level]).toEqual(["full", true, true, "beginner"]);
+    expect(said).toBe("Reading your request: a step-by-step guide, for a beginner");
+  });
+
+  it("keeps the reader's own depth, length and level choices", () => {
+    const b = topicBook({ levelAuto: undefined, level: "expert" });
+    generate.applyIntent(b, { book: true, broad: true, level: "beginner", short: true }, { depth: true, length: true });
+    expect([b.depth, b.level, b.length, b.asks]).toEqual(["quick", "expert", "standard", { short: true }]);
+  });
+
+  it("reports nothing when the reading changes nothing", () => {
+    expect(generate.applyIntent(topicBook(), {}, { depth: false, length: false })).toBe("");
+  });
+});
+
+describe("checking a plan and a chapter before they are used", () => {
+  const plan = (n: number, bible: unknown) => ({ chapters: Array.from({ length: n }, () => ({}) as never), bible });
+
+  it("wants the asked chapter count and a bible of fixed facts for a topic book", () => {
+    expect(generate.planProblems(plan(3, ["domain: shop.example"]), { mode: "topic", asks: { chapters: 3 } })).toEqual([]);
+    const problems = generate.planProblems(plan(5, undefined), { mode: "topic", asks: { chapters: 3 } });
+    expect(problems).toHaveLength(2);
+    expect(problems[0]).toContain("asked for 3 chapter(s)");
+    expect(generate.planProblems(plan(1, undefined), { mode: "repo" })).toEqual([]);
+  });
+
+  it("writes the bible as lines whatever shape the model gives it", () => {
+    expect(generate.bibleText({ domain: "shop.example", port: 3000 })).toBe("domain: shop.example\nport: 3000");
+    expect(generate.bibleText(["a", "b"])).toBe("a\nb");
+    expect(generate.bibleText(undefined)).toBe("");
+  });
+
+  it("sends back a chapter with no scene, no code when code was asked, or too few sections in a broad book", () => {
+    const md = (text: string) => ({ id: "m", type: "markdown", md: text }) as schema.Block;
+    const scene = { id: "s", type: "scene" } as unknown as schema.Block;
+    expect(generate.chapterProblems([], {})).toEqual(["the chapter needs at least one valid scene block"]);
+    expect(generate.chapterProblems([scene], { asks: { code: true } })[0]).toContain("asked for code");
+    expect(generate.chapterProblems([scene, md("### One\n### Two")], { broad: true })[0]).toContain("it has 2");
+    expect(generate.chapterProblems([scene, md("### One\n### Two\n### Three")], { broad: true })).toEqual([]);
+  });
+
+  it("lists a plan's owned examples back from its text", () => {
+    const text = "Goal: g\nExamples this chapter owns:\n- the 429 at peak\n- burst of 50\nScenes to draw:\n- x";
+    expect(generate.planList(text, "Examples this chapter owns:")).toEqual(["the 429 at peak", "burst of 50"]);
+    expect(generate.planList(undefined, "Examples this chapter owns:")).toEqual([]);
+  });
+
+  it("gives the chapter writer the fixed facts and the reader's asks", () => {
+    const p = prompts.asksLine({ chapters: 3, short: true, code: true, focus: "leader election" });
+    expect(p).toContain("leader election");
+    expect(prompts.asksLine(undefined)).toBe("");
+  });
+});
+
+describe("the reader's own material among sources", () => {
+  it("maps a re-listed copy of the reader's material to u1 instead of adding it again", () => {
+    const b = { sources: [{ id: "u1", title: "In Search of an Understandable Consensus Algorithm", kind: "user" }] } as unknown as schema.Book;
+    const map = generate.mergeSources(b, [{ id: "s1", title: "In Search of an Understandable Consensus Algorithm (Extended Version)" }, { id: "s2", title: "etcd raft docs", url: "https://etcd.io/raft" }], "web");
+    expect(Object.fromEntries(map)).toEqual({ s1: "u1", s2: "s2" });
+    expect(b.sources.map((s) => s.id)).toEqual(["u1", "s2"]);
+  });
+});
+
+describe("a long session's transcript", () => {
+  it("spreads kept steps from both ends towards the middle", () => {
+    expect(sessions.spreadOrder(0)).toEqual([]);
+    expect(sessions.spreadOrder(1)).toEqual([0]);
+    expect(sessions.spreadOrder(5)).toEqual([0, 4, 2, 1, 3]);
+  });
+
+  it("keeps steps from the middle and the agent's whole last message when it must cut", () => {
+    const steps: sessions.SessionStep[] = Array.from({ length: 400 }, (_, i) => ({ n: i + 1, kind: "tool", tool: "bash", text: `step ${i + 1} ${"x".repeat(200)}` }));
+    steps[0] = { n: 1, kind: "user", text: "fix the story bugs" };
+    const last = `Done. ${"Fixed the ending. ".repeat(60)}END-OF-SUMMARY`;
+    steps[399] = { n: 400, kind: "agent", text: last };
+    const text = sessions.renderTranscript(steps, 12_000);
+    expect(text.length).toBeLessThanOrEqual(12_000 + 2_000);
+    expect(text).toContain("[e200]");
+    expect(text).toContain("END-OF-SUMMARY");
+    expect(text).toContain("step(s) left out");
+  });
+});
+
+describe("cleaning model text", () => {
+  it("drops link definitions outside code fences only", () => {
+    expect(blocks.stripLinkDefinitions("See [docs][1].\n\n[1]: https://example.com \"Docs\"\n")).toBe("See [docs][1].");
+    expect(blocks.stripLinkDefinitions("```\n[1]: https://example.com\n```")).toBe("```\n[1]: https://example.com\n```");
+    expect(blocks.stripLinkDefinitions("")).toBe("");
+  });
+
+  it("clips a long payload at a field boundary, not mid-word", () => {
+    const payload = `ClientHello{version:0x0303, ${Array.from({ length: 12 }, (_, i) => `field_${i}:value_${i}`).join(", ")}}`;
+    const clipped = sceneLib.clipPayload(payload, 160);
+    expect(clipped.length).toBeLessThanOrEqual(160);
+    expect(clipped.endsWith(", …")).toBe(true);
+    expect(sceneLib.clipPayload("short", 160)).toBe("short");
+    expect(sceneLib.clipPayload("x".repeat(200), 160)).toHaveLength(160);
+  });
+});

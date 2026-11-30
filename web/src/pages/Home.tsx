@@ -198,7 +198,8 @@ export function Home() {
   const [attach, setAttach] = React.useState<Attachment | null>(null);
   const [picking, setPicking] = React.useState(false);
   const [over, setOver] = React.useState(false);
-  const [level, setLevel] = React.useState("intermediate");
+  // "auto" reads the level from the request ("for a beginner"); a level picked here wins.
+  const [level, setLevel] = React.useState("auto");
   const [language, setLanguage] = React.useState("auto");
   const [web, setWeb] = React.useState(true);
   const [provider, setProvider] = React.useState("");
@@ -380,6 +381,7 @@ export function Home() {
             <>
               <label className="opt">
                 <select value={level} onChange={(e) => setLevel(e.target.value)} aria-label="Level">
+                  <option value="auto">Level: as asked</option>
                   <option value="beginner">New to this</option>
                   <option value="intermediate">Some background</option>
                   <option value="expert">Expert</option>

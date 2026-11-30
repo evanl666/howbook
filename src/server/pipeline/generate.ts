@@ -42,6 +42,11 @@ export const ASK_TRANSCRIPT_CHARS = 40_000;
 export const QUICK_TITLE_REQUEST_CHARS = 1500;
 /** How long a quick title may take; a CLI starts in a few seconds, and past this the research's title comes soon anyway. */
 export const QUICK_TITLE_TIMEOUT_MS = 90_000;
+/**
+ * How long the book waits for the model's reading of the request before going on with the
+ * wording-based one: a CLI answers a short tool-less call in 5 to 20 seconds.
+ */
+export const INTENT_TIMEOUT_MS = 45_000;
 
 const running = new Map<string, AbortController>();
 
@@ -82,11 +87,40 @@ const Plan = z.object({
         scenes: z.array(z.coerce.string()).default([]),
         sourceIds: z.array(z.coerce.string()).default([]),
         files: z.array(z.coerce.string()).default([]),
+        examples: z.array(z.coerce.string()).default([]),
       }),
     )
     .min(1),
+  /** Fixed facts; models give them as text, a list of lines, or an object of key: value. */
+  bible: z.unknown().optional(),
 });
 type Plan = z.infer<typeof Plan>;
+
+/**
+ * The plan's fixed facts as "key: value" lines, whatever shape the model gave them in.
+ *
+ * @param raw A string, a list of lines, or an object; anything else gives "".
+ */
+export function bibleText(raw: unknown): string {
+  if (typeof raw === "string") return raw.trim();
+  if (Array.isArray(raw)) return raw.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join("\n").trim();
+  if (raw && typeof raw === "object") return Object.entries(raw).map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`).join("\n");
+  return "";
+}
+
+/** The model's reading of a request (`prompts.intentPrompt`); every field is optional so a partial reply still helps. */
+const IntentReply = z.object({
+  title: z.unknown().optional(),
+  book: z.boolean().optional().catch(undefined),
+  broad: z.boolean().optional().catch(undefined),
+  stepByStep: z.boolean().optional().catch(undefined),
+  level: schema.Level.nullish().catch(undefined),
+  chapters: z.coerce.number().int().min(scope.MIN_CHAPTERS).max(scope.MAX_CHAPTERS).nullish().catch(undefined),
+  short: z.boolean().optional().catch(undefined),
+  code: z.boolean().optional().catch(undefined),
+  focus: z.string().optional().catch(undefined),
+});
+export type IntentReply = z.infer<typeof IntentReply>;
 
 const LeadReply = z.object({
   title: z.string().min(1),
@@ -95,6 +129,8 @@ const LeadReply = z.object({
     .array(z.object({ id: z.coerce.string(), title: z.coerce.string(), url: z.string().nullish(), publisher: z.string().nullish(), excerpt: z.string().nullish() }))
     .default([]),
   scene: z.unknown(),
+  /** After the diagram of a quick book: what to take away and what it left out. */
+  takeaway: z.string().nullish(),
 });
 
 const NarrateReply = z.object({
@@ -201,7 +237,8 @@ export interface NewBook {
   diagram?: { format: "mermaid" | "trace" | "json"; text: string };
   /** quick (default): the lead diagram first, grown into a book on request; full: the whole book now. */
   depth?: "quick" | "full";
-  level: schema.Level;
+  /** auto: read from the request ("for a beginner"), intermediate when it says nothing. */
+  level: schema.Level | "auto";
   knows?: string;
   language?: string;
   length?: prompts.Length;
@@ -253,9 +290,13 @@ export async function createBook(input: NewBook): Promise<schema.Book> {
     : material
       ? { id: "u1", title: "Your text", kind: "user", excerpt: material.slice(0, 400) }
       : undefined;
-  // A broad request becomes a whole book now; a narrow one starts as one diagram.
-  const judged = input.mode === "topic" || input.mode === "text" ? scope.judge(promptText) : scope.judge("");
-  const broad = judged.scope === "broad" && input.depth !== "quick";
+  // A broad request becomes a whole book now; a narrow one starts as one diagram. The wording decides
+  // at once; the model's reading of the request refines it before the first step (see `settleIntent`).
+  const asking = input.mode === "topic" || input.mode === "text";
+  const intent = scope.readIntent(promptText);
+  const broad = asking && intent.scope === "broad" && input.depth !== "quick";
+  const depth = input.depth ?? (asking && intent.book ? "full" : "quick");
+  const levelAuto = input.level === "auto";
   const book = store.save({
     id: blocks.newId("book"),
     schemaVersion: 1,
@@ -264,21 +305,23 @@ export async function createBook(input: NewBook): Promise<schema.Book> {
     subtitle: "",
     mode: input.mode,
     prompt: promptText,
-    level: input.level,
+    level: input.level === "auto" ? (intent.level ?? "intermediate") : input.level,
+    levelAuto: levelAuto || undefined,
+    asks: asksOf(intent),
     knows: input.knows?.trim() ?? "",
     language: prompts.resolveLanguage(input.language, `${promptText} ${input.knows ?? ""}`),
-    length: input.length ?? "standard",
+    length: input.length ?? (intent.short ? "short" : "standard"),
     web: input.mode === "repo" || input.mode === "session" ? false : (input.web ?? true) && provider.webSearch,
     material,
     materialKind: input.mode !== "text" ? undefined : article?.kind === "pdf" ? "pdf" : article ? "link" : "text",
     provider: provider.id,
-    depth: input.depth ?? (broad ? "full" : "quick"),
+    depth,
     broad: broad || undefined,
-    guide: (broad && judged.stepByStep) || undefined,
+    guide: (depth === "full" && asking && intent.stepByStep) || undefined,
     session,
     repo,
     status: "researching",
-    progress: [{ at: now(), text: broad ? `Started a full ${judged.stepByStep ? "step-by-step guide" : "book"} with ${provider.label}` : `Started with ${provider.label}` }],
+    progress: [{ at: now(), text: depth === "full" && asking ? `Started a full ${intent.stepByStep ? "step-by-step guide" : "book"} with ${provider.label}` : `Started with ${provider.label}` }],
     sources: materialSource ? [materialSource] : [],
     glossary: [],
     chapters: [],
@@ -291,9 +334,112 @@ export async function createBook(input: NewBook): Promise<schema.Book> {
     createdAt: now(),
     updatedAt: now(),
   });
-  if ((input.mode === "topic" || input.mode === "text") && (promptText || article?.title)) void nameBook(book.id, provider, promptText || article!.title);
+  if (asking && promptText) {
+    // The model reads the request (title, scope, level, asks); `run` waits for it before the first step.
+    intents.set(book.id, { reply: readRequest(book.id, provider, promptText, article?.title), depthFixed: Boolean(input.depth), lengthFixed: Boolean(input.length) });
+  } else if (asking && article?.title) void nameBook(book.id, provider, article.title);
   void run(book.id, provider);
   return book;
+}
+
+/** A request's model reading still on its way, with what the reader fixed themself. */
+interface PendingIntent {
+  reply: Promise<IntentReply | undefined>;
+  depthFixed: boolean;
+  lengthFixed: boolean;
+}
+
+const intents = new Map<string, PendingIntent>();
+
+/** The asks of an intent, without empty fields; undefined when it asks nothing. */
+export function asksOf(intent: { chapters?: number | null; short?: boolean; code?: boolean; focus?: string }): schema.Book["asks"] {
+  const asks: NonNullable<schema.Book["asks"]> = {};
+  if (intent.chapters) asks.chapters = intent.chapters;
+  if (intent.short) asks.short = true;
+  if (intent.code) asks.code = true;
+  if (intent.focus?.trim()) asks.focus = intent.focus.trim();
+  return Object.keys(asks).length ? asks : undefined;
+}
+
+/**
+ * Asks the model to read the request: a title (shown at once) and the book it asks for.
+ * Failures are quiet: the wording-based reading stays.
+ *
+ * @returns The parsed reply, or undefined when the call failed or timed out.
+ */
+async function readRequest(bookId: string, provider: types.Provider, request: string, materialTitle?: string): Promise<IntentReply | undefined> {
+  const draft = store.get(bookId)?.title;
+  try {
+    const res = await provider.complete({
+      system: prompts.SYSTEM,
+      prompt: prompts.intentPrompt({ request: request.slice(0, QUICK_TITLE_REQUEST_CHARS), language: store.get(bookId)?.language ?? "auto", material: materialTitle }),
+      signal: AbortSignal.timeout(INTENT_TIMEOUT_MS),
+    });
+    const parsed = IntentReply.safeParse(jsonExtract.extractJson(res.text));
+    if (!store.get(bookId)) return undefined;
+    const title = parsed.success ? titles.cleanTitle(parsed.data.title) : undefined;
+    store.update(bookId, (b) => {
+      b.costUsd += res.costUsd;
+      if (!title || b.titleByReader || b.titleSettled || b.title !== draft) return;
+      b.title = title;
+      b.titleSettled = true;
+    });
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Applies the model's reading of the request to a book that has not started yet. The reader's
+ * own choices (depth, length, a level they picked) win over it.
+ *
+ * @returns What changed, for the progress feed; empty when nothing did.
+ */
+export function applyIntent(b: schema.Book, reply: IntentReply, fixed: { depth: boolean; length: boolean }): string {
+  const before = describeIntent(b);
+  if (!fixed.depth && (b.mode === "topic" || b.mode === "text")) {
+    if (reply.book !== undefined) b.depth = reply.book || reply.broad ? "full" : "quick";
+    if (reply.broad !== undefined) b.broad = (b.depth === "full" && reply.broad) || undefined;
+    if (reply.stepByStep !== undefined) b.guide = (b.depth === "full" && reply.stepByStep) || undefined;
+  }
+  if (b.levelAuto && reply.level) b.level = reply.level;
+  const asks = { ...b.asks };
+  if (reply.chapters) asks.chapters = reply.chapters;
+  if (reply.short) asks.short = true;
+  if (reply.code) asks.code = true;
+  if (reply.focus?.trim()) asks.focus = reply.focus.trim();
+  b.asks = asksOf(asks);
+  if (!fixed.length && b.asks?.short) b.length = "short";
+  const after = describeIntent(b);
+  return after === before ? "" : after;
+}
+
+/** One line on how the request was read, for the progress feed. */
+export function describeIntent(b: schema.Book): string {
+  const kind = b.depth === "quick" ? "one diagram first" : b.guide ? "a step-by-step guide" : b.broad ? "a full book" : "a book";
+  const parts = [kind, b.levelAuto ? `for ${b.level === "intermediate" ? "a practitioner" : `a${b.level === "expert" ? "n" : ""} ${b.level}`}` : ""];
+  if (b.asks?.chapters) parts.push(`${b.asks.chapters} chapter${b.asks.chapters === 1 ? "" : "s"}`);
+  if (b.asks?.short) parts.push("short");
+  if (b.asks?.code) parts.push("with code");
+  if (b.asks?.focus) parts.push(`focus: ${b.asks.focus}`);
+  return `Reading your request: ${parts.filter(Boolean).join(", ")}`;
+}
+
+/** Waits for the model's reading of a new book's request and applies it. */
+async function settleIntent(bookId: string, signal: AbortSignal): Promise<schema.Book> {
+  const pending = intents.get(bookId);
+  if (!pending) return store.get(bookId)!;
+  intents.delete(bookId);
+  log(bookId, "Reading your request");
+  const reply = await pending.reply;
+  if (signal.aborted || !store.get(bookId)) return store.get(bookId)!;
+  let line = "";
+  const book = store.update(bookId, (b) => {
+    if (reply) line = applyIntent(b, reply, { depth: pending.depthFixed, length: pending.lengthFixed });
+  });
+  log(bookId, line || describeIntent(book));
+  return store.get(bookId)!;
 }
 
 /**
@@ -346,11 +492,13 @@ function body(book: schema.Book): schema.Chapter[] {
   return book.chapters.filter((c) => c.kind !== "lead");
 }
 
-/** A lead chapter: the short explanation, then the diagram. */
-export function leadChapter(intro: string, scene: schema.Scene): schema.Chapter {
+/** A lead chapter: the short explanation, the diagram, then what to take away from it. */
+export function leadChapter(intro: string, scene: schema.Scene, takeaway = ""): schema.Chapter {
   const out: schema.Block[] = [];
   if (intro.trim()) out.push({ id: blocks.newId("md"), type: "markdown", md: intro.trim() });
   out.push({ id: blocks.newId("scene"), type: "scene", scene });
+  const after = blocks.stripLinkDefinitions(takeaway);
+  if (after.trim()) out.push({ id: blocks.newId("md"), type: "markdown", md: after.trim() });
   return { id: blocks.newId("ch"), kind: "lead", title: scene.title, status: "done", blocks: out, tags: [] };
 }
 
@@ -396,7 +544,7 @@ export function importDiagram(input: NewBook): schema.Book {
     mode: "diagram",
     origin,
     prompt: input.prompt.trim(),
-    level: input.level,
+    level: input.level === "auto" ? "intermediate" : input.level,
     knows: input.knows?.trim() ?? "",
     language: input.language ?? "auto",
     length: input.length ?? "standard",
@@ -522,7 +670,7 @@ async function run(bookId: string, provider: types.Provider): Promise<void> {
   const controller = new AbortController();
   running.set(bookId, controller);
   try {
-    let book = store.get(bookId)!;
+    let book = await settleIntent(bookId, controller.signal);
     if (book.depth === "quick") {
       if (leadOf(book)?.status !== "done") await sketch(book, provider, controller.signal);
       store.update(bookId, (b) => {
@@ -531,10 +679,14 @@ async function run(bookId: string, provider: types.Provider): Promise<void> {
       });
       return;
     }
-    // A broad book opens with its overview diagram while the research runs, so the page is never blank.
-    const opening = book.broad && !leadOf(book) && book.mode !== "repo" && book.mode !== "session" ? openWith(book, provider, controller.signal) : Promise.resolve();
+    // A book from a question or text opens with its overview diagram, so the page is never blank. The
+    // research plans from it, so the chapters continue its example instead of contradicting it.
+    if (body(book).length === 0 && !leadOf(book) && (book.mode === "topic" || book.mode === "text")) {
+      await openWith(book, provider, controller.signal);
+      book = store.get(bookId)!;
+    }
     if (body(book).length === 0) book = await research(book, provider, controller.signal);
-    await Promise.all([writeChapters(bookId, provider, controller.signal), opening]);
+    await writeChapters(bookId, provider, controller.signal);
     const done = store.get(bookId)!;
     const failed = body(done).filter((c) => c.status !== "done").length;
     store.update(bookId, (b) => {
@@ -606,9 +758,9 @@ async function sketch(book: schema.Book, provider: types.Provider, signal: Abort
   } else if (book.mode === "repo") {
     onActivity("Scanning the repository, its history and agent sessions");
     const ctx = repoContext.scan(book.repo!.root);
-    prompt = prompts.repoSketchPrompt({ request: book.prompt, repoName: ctx.name, context: repoContext.render(ctx), level: book.level, knows: book.knows, language: book.language });
+    prompt = prompts.repoSketchPrompt({ request: book.prompt, repoName: ctx.name, context: repoContext.render(ctx), level: book.level, knows: book.knows, language: book.language, asks: book.asks });
   } else {
-    prompt = prompts.flowPrompt({ request: book.prompt || "the material below", material: book.material, level: book.level, knows: book.knows, language: book.language, web: book.web });
+    prompt = prompts.flowPrompt({ request: book.prompt || "the material below", material: book.material, level: book.level, knows: book.knows, language: book.language, web: book.web, asks: book.asks });
   }
   onActivity(book.mode === "session" ? "Finding the key moves" : book.mode === "repo" ? "Reading the code" : book.web ? "Checking the facts" : "Drawing the diagram");
   const { value, costUsd } = await callJson<{ reply: z.infer<typeof LeadReply>; scene: schema.Scene }>({
@@ -627,7 +779,9 @@ async function sketch(book: schema.Book, provider: types.Provider, signal: Abort
   return store.update(book.id, (b) => {
     // A broad book's research may have added its sources meanwhile: the diagram's citations follow any renumbering.
     const ids = mergeSources(b, value.reply.sources.filter((s) => !/^e\d+$/.test(s.id)), b.mode === "repo" ? "code" : "web");
-    const lead = leadChapter(renameCites(value.reply.intro, ids), renameCites(value.scene, ids));
+    // A full book's chapters do the summing up; the takeaway belongs to a diagram read on its own.
+    const takeaway = b.depth === "quick" ? (value.reply.takeaway ?? "") : "";
+    const lead = leadChapter(renameCites(value.reply.intro, ids), renameCites(value.scene, ids), renameCites(takeaway, ids));
     keepCitedSteps(b, lead.blocks);
     if (!b.titleByReader && !b.titleSettled) b.title = value.reply.title;
     b.chapters = [lead, ...body(b)];
@@ -664,6 +818,7 @@ async function research(book: schema.Book, provider: types.Provider, signal: Abo
       knows: book.knows,
       language: book.language,
       length: book.length,
+      asks: book.asks,
     });
   } else if (book.mode === "repo") {
     onActivity("Scanning the repository, its history and agent sessions");
@@ -677,6 +832,7 @@ async function research(book: schema.Book, provider: types.Provider, signal: Abo
       knows: book.knows,
       language: book.language,
       length: book.length,
+      asks: book.asks,
     });
   } else {
     const lead = leadOf(book);
@@ -691,6 +847,7 @@ async function research(book: schema.Book, provider: types.Provider, signal: Abo
       web: book.web,
       broad: book.broad,
       guide: book.guide,
+      asks: book.asks,
     });
   }
   const lead = leadOf(book);
@@ -704,10 +861,25 @@ async function research(book: schema.Book, provider: types.Provider, signal: Abo
     onActivity,
     check: (raw) => {
       const p = Plan.safeParse(raw);
-      return p.success ? { value: p.data, fatal: [] } : { fatal: [`the plan is invalid: ${p.error.issues.slice(0, 3).map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`] };
+      if (!p.success) return { fatal: [`the plan is invalid: ${p.error.issues.slice(0, 3).map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`] };
+      return { value: p.data, fatal: planProblems(p.data, book) };
     },
   });
   return store.update(book.id, (b) => applyPlan(b, plan, costUsd));
+}
+
+/**
+ * What a plan breaks of the reader's asks, for a repair round.
+ *
+ * @returns Problems to fix; empty when the plan honours them.
+ */
+export function planProblems(plan: Pick<Plan, "chapters" | "bible">, book: Pick<schema.Book, "asks" | "mode">): string[] {
+  const out: string[] = [];
+  const asked = book.asks?.chapters;
+  if (asked && plan.chapters.length !== asked) out.push(`the reader asked for ${asked} chapter(s); the plan has ${plan.chapters.length}`);
+  // A book on a topic invents its running example, so it must fix it; a repo or session has its own.
+  if ((book.mode === "topic" || book.mode === "text") && !bibleText(plan.bible)) out.push('"bible" is missing: list the book\'s fixed facts as key: value lines');
+  return out;
 }
 
 /** A source as the model gave it, before it joins the book. */
@@ -723,6 +895,24 @@ interface IncomingSource {
 /** A URL in the form two mentions of the same page share. */
 function sameUrl(url: string): string {
   return url.trim().replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/[#?].*$/, "").replace(/\/+$/, "").toLowerCase();
+}
+
+/** The id the reader's own material (pasted text, a page, a PDF) has among a book's sources. */
+export const READER_SOURCE = "u1";
+/** Titles shorter than this are too generic ("Notes") to match the reader's material by title. */
+const MIN_MATCHING_TITLE = 16;
+
+function titleKey(title: string): string {
+  return title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+/** Whether an incoming source is the reader's own material listed again. */
+function isReaderMaterial(s: IncomingSource, own: schema.Source): boolean {
+  if (s.id === READER_SOURCE || s.kind === "user") return true;
+  if (s.url && own.url && sameUrl(s.url) === sameUrl(own.url)) return true;
+  const a = titleKey(s.title);
+  const b = titleKey(own.title);
+  return a.length >= MIN_MATCHING_TITLE && b.length >= MIN_MATCHING_TITLE && (a.includes(b) || b.includes(a));
 }
 
 /**
@@ -743,8 +933,14 @@ export function mergeSources(b: schema.Book, incoming: IncomingSource[], fallbac
     while (taken.has(`s${n}`) || reserved.has(`s${n}`)) n++;
     return `s${n}`;
   };
+  const own = b.sources.find((x) => x.id === READER_SOURCE);
   for (const s of incoming) {
     if (map.has(s.id)) continue;
+    // The reader's own material is already u1: a re-listing of it (as u1, as "user", or by its title) is not a new source.
+    if (own && isReaderMaterial(s, own)) {
+      map.set(s.id, own.id);
+      continue;
+    }
     const known = s.url ? byUrl.get(sameUrl(s.url)) : undefined;
     if (known) {
       map.set(s.id, known);
@@ -763,8 +959,8 @@ export function mergeSources(b: schema.Book, incoming: IncomingSource[], fallbac
 export function renameCites<T>(value: T, map: Map<string, string>): T {
   if (![...map].some(([from, to]) => from !== to)) return value;
   const json = JSON.stringify(value)
-    .replace(/\[(s\d+)\]/g, (m, id: string) => (map.has(id) ? `[${map.get(id)}]` : m))
-    .replace(/"sourceId":"(s\d+)"/g, (m, id: string) => (map.has(id) ? `"sourceId":"${map.get(id)}"` : m));
+    .replace(/\[([su]\d+)\]/g, (m, id: string) => (map.has(id) ? `[${map.get(id)}]` : m))
+    .replace(/"sourceId":"([su]\d+)"/g, (m, id: string) => (map.has(id) ? `"sourceId":"${map.get(id)}"` : m));
   return JSON.parse(json) as T;
 }
 
@@ -773,7 +969,8 @@ export function applyPlan(b: schema.Book, plan: Plan, costUsd: number): schema.B
   const fallbackKind: schema.Source["kind"] = b.mode === "repo" ? "code" : b.mode === "session" ? "session" : "web";
   // Session steps become sources from the log itself when cited, not from the model's summary.
   const ids = mergeSources(b, plan.sources.filter((s) => !(b.session && /^e\d+$/.test(s.id))), fallbackKind);
-  plan = { ...plan, chapters: plan.chapters.map((c) => ({ ...c, sourceIds: [...new Set(c.sourceIds.map((id) => ids.get(id) ?? id))] })) };
+  plan = { ...plan, chapters: renameCites(plan.chapters, ids).map((c) => ({ ...c, sourceIds: [...new Set(c.sourceIds.map((id) => ids.get(id) ?? id))] })) };
+  b.bible = renameCites(bibleText(plan.bible), ids) || undefined;
   // A title the reader gave the book stays when it grows.
   if (!b.titleByReader) {
     if (!b.titleSettled) b.title = plan.title;
@@ -790,6 +987,7 @@ export function applyPlan(b: schema.Book, plan: Plan, costUsd: number): schema.B
       `Title: ${c.title}`,
       `Goal: ${c.goal}`,
       c.points.length ? `Key points:\n${c.points.map((p) => `- ${p}`).join("\n")}` : "",
+      c.examples.length ? `${OWNS_HEADER}\n${c.examples.map((p) => `- ${p}`).join("\n")}` : "",
       c.scenes.length ? `Scenes to draw:\n${c.scenes.map((p) => `- ${p}`).join("\n")}` : "",
       c.files.length ? `Files to read: ${c.files.join(", ")}` : "",
       c.sourceIds.length ? `Main sources: ${c.sourceIds.join(", ")}` : "",
@@ -818,9 +1016,40 @@ async function openWith(book: schema.Book, provider: types.Provider, signal: Abo
   }
 }
 
-/** The outline as the chapter writer sees it: every planned chapter in order, with its goal. */
+/** The header of a chapter plan's list of the examples it owns. */
+export const OWNS_HEADER = "Examples this chapter owns:";
+
+/** The "- item" lines under a header in a chapter plan. */
+export function planList(plan: string | undefined, header: string): string[] {
+  if (!plan) return [];
+  const lines = plan.split("\n");
+  const at = lines.findIndex((l) => l.trim() === header);
+  if (at < 0) return [];
+  const out: string[] = [];
+  for (const l of lines.slice(at + 1)) {
+    if (!/^\s*- /.test(l)) break;
+    out.push(l.replace(/^\s*- /, "").trim());
+  }
+  return out;
+}
+
+/**
+ * The outline as the chapter writer sees it: every planned chapter in order, with its goal, its
+ * key points and the examples it owns, and what the written ones already explain. The writer
+ * sees what belongs elsewhere, so it does not tell it again.
+ */
 export function outlineText(book: schema.Book): string {
-  return body(book).map((c, i) => `${i + 1}. ${c.title}${c.goal ? `: ${c.goal}` : ""}`).join("\n");
+  return body(book)
+    .map((c, i) => {
+      const lines = [`${i + 1}. ${c.title}${c.goal ? `: ${c.goal}` : ""}`];
+      const points = planList(c.plan, "Key points:");
+      const owns = planList(c.plan, OWNS_HEADER);
+      if (points.length) lines.push(`   Points: ${points.join("; ")}`);
+      if (owns.length) lines.push(`   Owns: ${owns.join("; ")}`);
+      if (c.status === "done" && c.summary) lines.push(`   Written: ${c.summary}`);
+      return lines.join("\n");
+    })
+    .join("\n");
 }
 
 /**
@@ -876,6 +1105,8 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
         session: book.session ? agentLabel(book) : undefined,
         broad: book.broad,
         guide: book.guide,
+        bible: book.bible,
+        asks: book.asks,
       }),
       tools: { repoRoot: book.repo?.root },
       signal,
@@ -884,8 +1115,7 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
         const reply = ChapterReply.safeParse(raw);
         if (!reply.success) return { fatal: ['reply must be {"summary": "...", "blocks": [...]}'] };
         const n = blocks.normalizeBlocks(reply.data.blocks, ctx);
-        const fatal = [...n.fatal];
-        if (!n.blocks.some((b) => b.type === "scene")) fatal.push("the chapter needs at least one valid scene block");
+        const fatal = [...n.fatal, ...chapterProblems(n.blocks, book)];
         return { value: n.blocks.length ? { summary: reply.data.summary, blocks: n.blocks } : undefined, fatal };
       },
     });
@@ -907,6 +1137,25 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
     });
     log(book.id, `Chapter ${index + 1} failed: ${(e as Error).message}`);
   }
+}
+
+/** A broad chapter has the sections of a book chapter; fewer than this is an overview. */
+export const MIN_BROAD_SECTIONS = 3;
+
+/**
+ * What a written chapter lacks that its book needs, for a repair round.
+ *
+ * @returns Problems to fix; empty when the chapter is complete.
+ */
+export function chapterProblems(written: schema.Block[], book: Pick<schema.Book, "broad" | "asks">): string[] {
+  const out: string[] = [];
+  if (!written.some((b) => b.type === "scene")) out.push("the chapter needs at least one valid scene block");
+  if (book.asks?.code && !written.some((b) => b.type === "code")) out.push("the reader asked for code: add at least one code block with real, runnable code");
+  if (book.broad) {
+    const sections = written.filter((b) => b.type === "markdown").reduce((n, b) => n + (b.md.match(/^###\s/gm)?.length ?? 0), 0);
+    if (sections < MIN_BROAD_SECTIONS) out.push(`a chapter of this book needs ${MIN_BROAD_SECTIONS} or more ### sections; it has ${sections}`);
+  }
+  return out;
 }
 
 /** A block as plain text, so the model sees what the reader is looking at. */

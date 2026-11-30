@@ -49,6 +49,18 @@ function clip(text: string, max: number): string {
   return t.length <= max ? t : `${t.slice(0, max - 1).trimEnd()}…`;
 }
 
+/**
+ * Clips a payload too long to show at a field boundary (", "), so the reader sees whole fields
+ * and an ellipsis instead of a word cut in half; plain clipping when it has no such boundary.
+ */
+export function clipPayload(text: string, max: number): string {
+  const t = text.trim();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max - 3);
+  const at = cut.lastIndexOf(", ");
+  return at >= max / 2 ? `${cut.slice(0, at)}, …` : clip(t, max);
+}
+
 function slug(text: string): string {
   return (
     text
@@ -144,7 +156,7 @@ export function validateScene(
       ...step,
       id,
       label: clip(step.label, schema.MAX_LABEL_CHARS),
-      payload: step.payload ? clip(step.payload, schema.MAX_PAYLOAD_CHARS) : undefined,
+      payload: step.payload ? clipPayload(step.payload, schema.MAX_PAYLOAD_CHARS) : undefined,
       state: step.state?.filter((c) => actorIds.has(c.actor)),
       refs: kept.length ? kept : undefined,
       inferred: inferred || undefined,

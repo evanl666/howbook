@@ -83,7 +83,7 @@ describe("merging sources from calls that number them independently", () => {
   it("renumbers the research plan's chapter sources when the overview took its ids first", async () => {
     const generate = await import("../src/server/pipeline/generate");
     const b = { ...book(), chapters: [], glossary: [], progress: [], costUsd: 0, title: "t", subtitle: "", titleByReader: false } as any;
-    generate.applyPlan(b, { title: "T", subtitle: "", glossary: [], sources: [{ id: "s1", title: "Plan C", url: "https://c.example" }], chapters: [{ title: "One", goal: "g", points: [], scenes: [], sourceIds: ["s1"], files: [] }] } as any, 0);
+    generate.applyPlan(b, { title: "T", subtitle: "", glossary: [], sources: [{ id: "s1", title: "Plan C", url: "https://c.example" }], chapters: [{ title: "One", goal: "g", points: [], examples: [], scenes: [], sourceIds: ["s1"], files: [] }] } as any, 0);
     expect(b.chapters[0].plan).toContain("Main sources: s3");
   });
 });

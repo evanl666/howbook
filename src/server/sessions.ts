@@ -575,22 +575,59 @@ const DETAIL = [
   [120, 0],
 ] as const;
 
+/** The agent's last message is usually its summary of what it did: kept longer than other steps. */
+export const LAST_AGENT_CHARS = 2000;
+
+/**
+ * Indexes 0..n-1 in an order that covers the range evenly at every prefix: the ends, the
+ * middle, then the quarters, the eighths and so on. Taking a prefix keeps an even sample.
+ *
+ * @param n How many items; 0 gives an empty list.
+ */
+export function spreadOrder(n: number): number[] {
+  if (n <= 0) return [];
+  const order: number[] = [0];
+  const seen = new Set(order);
+  if (n > 1) {
+    order.push(n - 1);
+    seen.add(n - 1);
+  }
+  let spans: [number, number][] = [[0, n - 1]];
+  while (spans.length) {
+    const next: [number, number][] = [];
+    for (const [a, b] of spans) {
+      if (b - a < 2) continue;
+      const mid = Math.floor((a + b) / 2);
+      if (!seen.has(mid)) {
+        seen.add(mid);
+        order.push(mid);
+      }
+      next.push([a, mid], [mid, b]);
+    }
+    spans = next;
+  }
+  return order;
+}
+
 /**
  * The session as an indexed transcript that fits a budget: long sessions lose
- * detail first, then their middle steps (failures and prompts are kept).
+ * detail first, then quiet steps spread evenly over the session (prompts, failures,
+ * the agent's messages and its last word are kept).
  *
  * @param steps - Parsed steps; may be empty.
  * @param budget - Maximum characters.
  */
 export function renderTranscript(steps: SessionStep[], budget = TRANSCRIPT_CHARS): string {
   if (!steps.length) return "(The session has no steps.)";
+  const lastAgent = steps.map((s) => s.kind).lastIndexOf("agent");
   for (const [textCap, resultCap] of DETAIL) {
-    const text = steps.map((s) => line(s, textCap, resultCap)).join("\n");
+    const text = steps.map((s, i) => line(s, i === lastAgent ? Math.max(textCap, LAST_AGENT_CHARS) : textCap, resultCap)).join("\n");
     if (text.length <= budget) return text;
   }
-  // Still too long: keep prompts, failures and the first and last stretch; drop the quiet middle.
+  // Still too long: keep prompts, failures, the agent's last word and what it said, then spread the
+  // rest evenly over the session, so the middle of a long session is not lost.
   const [textCap] = DETAIL[DETAIL.length - 1]!;
-  const lines = steps.map((s) => ({ s, text: line(s, textCap, s.failed ? 160 : 0) }));
+  const lines = steps.map((s, i) => ({ s, text: i === lastAgent ? line(s, LAST_AGENT_CHARS, 0) : line(s, textCap, s.failed ? 160 : 0) }));
   const keep = new Set<number>();
   let used = 0;
   const take = (i: number): void => {
@@ -599,10 +636,9 @@ export function renderTranscript(steps: SessionStep[], budget = TRANSCRIPT_CHARS
     used += lines[i]!.text.length + 1;
   };
   lines.forEach((l, i) => (l.s.kind === "user" || l.s.failed) && take(i));
-  for (let i = 0, j = lines.length - 1; i <= j; i++, j--) {
-    take(i);
-    take(j);
-  }
+  if (lastAgent >= 0) take(lastAgent);
+  lines.forEach((l, i) => l.s.kind === "agent" && take(i));
+  for (const i of spreadOrder(lines.length)) take(i);
   const out: string[] = [];
   let skipped = 0;
   lines.forEach((l, i) => {
