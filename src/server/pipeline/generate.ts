@@ -26,6 +26,12 @@ import * as os from "node:os";
 
 /** Chapters written at once: faster books without tripping provider rate limits. */
 export const CHAPTER_CONCURRENCY = 3;
+
+/** Extra passes over chapters that failed: one more try rides out a slow or dropped call without looping on a real fault. */
+export const CHAPTER_RETRY_PASSES = 1;
+
+/** A failure that another try right away cannot fix: the provider's usage limit or quota. */
+const LASTING_FAILURE = /usage limit|rate limit|quota|hit your limit|billing/i;
 /** Rewrites asked for when a reply breaks the rules; past this the good blocks are kept. */
 export const MAX_REPAIR_ROUNDS = 2;
 /** Progress lines kept on a book; older ones are dropped. */
@@ -1086,6 +1092,13 @@ async function writeChapters(bookId: string, provider: types.Provider, signal: A
     for (let c = next(); c && !signal.aborted; c = next()) await writeChapter(store.get(bookId)!, c, provider, signal);
   };
   await Promise.all(Array.from({ length: CHAPTER_CONCURRENCY }, worker));
+  for (let pass = 0; pass < CHAPTER_RETRY_PASSES && !signal.aborted; pass++) {
+    const failed = body(store.get(bookId)!).filter((c) => c.status === "error" && !LASTING_FAILURE.test(c.error ?? ""));
+    if (!failed.length) return;
+    log(bookId, `Trying ${failed.length} failed chapter${failed.length === 1 ? "" : "s"} again`);
+    for (const c of failed) claimed.delete(c.id);
+    await Promise.all(Array.from({ length: CHAPTER_CONCURRENCY }, worker));
+  }
 }
 
 async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider: types.Provider, signal: AbortSignal): Promise<void> {

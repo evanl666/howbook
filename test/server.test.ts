@@ -496,6 +496,25 @@ describe("keeping a knowledge base (bug bash regressions)", () => {
     expect(book.progress.some((p: any) => p.text.startsWith("Skipped the overview diagram"))).toBe(true);
   });
 
+  it("tries a chapter that timed out once more, but not one stopped by a usage limit", async () => {
+    const original = mockProvider.complete.bind(mockProvider);
+    let timeouts = 0;
+    const spy = vi.spyOn(mockProvider, "complete").mockImplementation(async (o: Opts) => {
+      if (o.prompt.includes("You are writing chapter 1 of") && timeouts++ === 0) throw new Error("GitHub Copilot took longer than 12 min and was stopped.");
+      if (o.prompt.includes("You are writing chapter 2 of")) throw new Error("You've hit your usage limit. Try again later.");
+      return original(o);
+    });
+    try {
+      const book = await ready(await newBook("teach me how to build a search engine"));
+      const [first, second] = chaptersOf(book);
+      expect(first.status).toBe("done");
+      expect(second).toMatchObject({ status: "error", error: expect.stringContaining("usage limit") });
+      expect(book.progress.some((p: any) => p.text === "Trying 1 failed chapter again")).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("lets the reader rename, drop and add chapters while the book is written, and add one to a finished book", async () => {
     const original = mockProvider.complete.bind(mockProvider);
     let release!: () => void;
