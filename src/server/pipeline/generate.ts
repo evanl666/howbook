@@ -913,6 +913,9 @@ async function research(book: schema.Book, provider: types.Provider, signal: Abo
   return store.update(book.id, (b) => applyPlan(b, plan, costUsd));
 }
 
+/** A bible line that fixes one of the book's code files. */
+const BIBLE_FILE = /^\s*file\s+\S+\s*:/im;
+
 /**
  * What a plan breaks of the reader's asks, for a repair round.
  *
@@ -923,7 +926,10 @@ export function planProblems(plan: Pick<Plan, "chapters" | "bible">, book: Pick<
   const asked = book.asks?.chapters;
   if (asked && plan.chapters.length !== asked) out.push(`the reader asked for ${asked} chapter(s); the plan has ${plan.chapters.length}`);
   // A book on a topic invents its running example, so it must fix it; a repo or session has its own.
-  if ((book.mode === "topic" || book.mode === "text") && !bibleText(plan.bible)) out.push('"bible" is missing: list the book\'s fixed facts as key: value lines');
+  const bible = bibleText(plan.bible);
+  if ((book.mode === "topic" || book.mode === "text") && !bible) out.push('"bible" is missing: list the book\'s fixed facts as key: value lines');
+  // Chapters of a code book are written at once; without the files fixed up front they disagree.
+  else if (book.mode === "topic" && book.asks?.code && !BIBLE_FILE.test(bible)) out.push('the book builds code but the "bible" fixes no files: add one line per file, "file <path>: chapter N; <what it exports, with signatures>"');
   return out;
 }
 

@@ -82,6 +82,13 @@ describe("checking a plan and a chapter before they are used", () => {
     expect(generate.planProblems(plan(1, undefined), { mode: "repo" })).toEqual([]);
   });
 
+  it("wants a code book's files fixed in the bible", () => {
+    const code = { mode: "topic", asks: { code: true } } as const;
+    expect(generate.planProblems(plan(2, "lang: Go"), code)[0]).toContain("fixes no files");
+    expect(generate.planProblems(plan(2, "lang: Go\nfile limiter.go: chapter 1; type Limiter interface { Decide(key string) Decision }"), code)).toEqual([]);
+    expect(generate.planProblems(plan(2, "lang: Go"), { mode: "topic", asks: { code: false } })).toEqual([]);
+  });
+
   it("writes the bible as lines whatever shape the model gives it", () => {
     expect(generate.bibleText({ domain: "shop.example", port: 3000 })).toBe("domain: shop.example\nport: 3000");
     expect(generate.bibleText(["a", "b"])).toBe("a\nb");
