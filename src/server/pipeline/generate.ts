@@ -791,7 +791,8 @@ async function sketch(book: schema.Book, provider: types.Provider, signal: Abort
       const reply = LeadReply.safeParse(raw);
       if (!reply.success) return { fatal: [blocks.shapeProblem('{"title","intro","sources","scene"}', reply.error)] };
       const checked = blocks.checkScene(reply.data.scene, citable(book, reply.data.sources.map((s) => s.id)), book.repo?.root);
-      return { value: checked.scene ? { reply: reply.data, scene: checked.scene } : undefined, fatal: checked.fatal };
+      const masked = checked.scene && maskedProblem(`${reply.data.intro ?? ""}\n${sceneText(checked.scene)}`);
+      return { value: checked.scene ? { reply: reply.data, scene: checked.scene } : undefined, fatal: masked ? [...checked.fatal, masked] : checked.fatal };
     },
   });
   return store.update(book.id, (b) => {
@@ -1344,6 +1345,24 @@ const META_TALK_ALLOWED = 2;
 /** Six or more asterisks in a row: what a provider leaves where it masked a secret-looking phrase mid-sentence. */
 const MASKED_TEXT = /.{0,30}\*{6,}.{0,30}/;
 
+/**
+ * The repair a text needs when a provider masked a credential-like phrase in it.
+ *
+ * @returns The problem to fix, or undefined when nothing was masked.
+ */
+export function maskedProblem(text: string): string | undefined {
+  const masked = text.match(MASKED_TEXT);
+  return masked
+    ? `text was cut where it reads "${masked[0].trim()}" (a credential-like phrase was masked): rephrase it without a token, password or auth header value: never write Bearer followed by a value; in curl use --oauth2-bearer "$API_TOKEN", in code "Bearer " + token, in a diagram "token from $API_TOKEN"`
+    : undefined;
+}
+
+/** Everything a scene shows in words: its steps' labels, payloads and narration, branches too. */
+function sceneText(s: schema.Scene | undefined): string {
+  const steps = [...(s?.steps ?? []), ...(s?.branches ?? []).flatMap((b) => b.steps)];
+  return steps.map((st) => [st.label, st.payload, st.narration].filter(Boolean).join("\n")).join("\n");
+}
+
 /** How much of the opening diagram each chapter sees: its steps in short, enough to continue its story. */
 export const LEAD_TEXT_CHARS = 6000;
 /** Each step of the opening diagram, clipped to its gist. */
@@ -1393,11 +1412,10 @@ export function chapterProblems(written: schema.Block[], book: Pick<schema.Book,
   if (!written.some((b) => b.type === "scene")) out.push("the chapter needs at least one valid scene block");
   if (book.asks?.code && !written.some((b) => b.type === "code")) out.push("the reader asked for code: add at least one code block with real, runnable code");
   const prose = written.map((b) => (b.type === "markdown" ? b.md : b.type === "callout" ? b.md : b.type === "scene" ? (b.scene?.steps ?? []).map((st) => st.narration).join("\n") : ""));
-  const code = written.map((b) => (b.type === "code" ? b.code : ""));
-  const masked = [...prose, ...code].join("\n").match(MASKED_TEXT);
   const meta = prose.join("\n").match(META_TALK) ?? [];
+  const masked = maskedProblem(written.map((b) => (b.type === "code" ? b.code : b.type === "scene" ? sceneText(b.scene) : b.type === "markdown" || b.type === "callout" ? b.md : "")).join("\n"));
   if (meta.length > META_TALK_ALLOWED) out.push(`remove the sentences about your own sourcing or method (${[...new Set(meta.map((m) => m.toLowerCase()))].slice(0, 4).map((m) => `"${m}"`).join(", ")}): state the facts; put "probably" inside a sentence whose claim is uncertain`);
-  if (masked) out.push(`text was cut where it reads "${masked[0].trim()}" (a credential-like phrase was masked): rephrase it without a token, password or auth header value: never write Bearer followed by a value; in curl use --oauth2-bearer "$API_TOKEN", in code "Bearer " + token`);
+  if (masked) out.push(masked);
   if (book.broad) {
     const sections = written.filter((b) => b.type === "markdown").reduce((n, b) => n + (b.md.match(/^###\s/gm)?.length ?? 0), 0);
     if (sections < MIN_BROAD_SECTIONS) out.push(`a chapter of this book needs ${MIN_BROAD_SECTIONS} or more ### sections; it has ${sections}`);

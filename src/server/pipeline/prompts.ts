@@ -156,7 +156,7 @@ Rules:
 - 3 to 7 actors (hard max 10). actor kind is one of: user, browser, client, mobile, server, gateway, service, function, database, cache, queue, storage, external, auth, worker, model, concept.
 - Main path: 4 to 14 steps (hard max 28). A step goes from one actor to another; use from == to for work inside one actor (kind "internal").
 - step kind: request, response, event, async, internal, error.
-- label: a short verb phrase or message name (max ~6 words). payload: the concrete data that travels, in code-ish form ("GET /orders/42  Cookie: sid=9f2c", "ClientHello{versions:[TLS1.3], key_share:x25519}"). Omit payload only when nothing concrete travels. At most ${schema.MAX_PAYLOAD_CHARS} characters: show the fields that matter at this step, not every field.
+- label: a short verb phrase or message name (max ~6 words). payload: the concrete data that travels, in code-ish form ("GET /orders/42  Cookie: sid=9f2c", "ClientHello{versions:[TLS1.3], key_share:x25519}"). Omit payload only when nothing concrete travels. At most ${schema.MAX_PAYLOAD_CHARS} characters: show the fields that matter at this step, not every field. A credential is shown by where it comes from ("token from $API_TOKEN"), never as Bearer and a value.
 - narration: what happens at this step AND why it matters. This is what the reader reads while the packet moves. Make each one teach something.
 - Actors are things that act or hold data (a process, a service, a table, a file, a person), never a concept or a rule. No step that only restates the text; show a decision rule in the text or a table instead.
 - Narration teaches; it never tells the reader how to use the player ("press play", "click").

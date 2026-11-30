@@ -338,6 +338,10 @@ describe("second-round chapter fixes", () => {
     expect(generate.chapterProblems([scene, md("A **bold** word.")], {})).toEqual([]);
     const curl = { id: "k", type: "code", lang: "bash", code: 'curl -H "Authorization: ******" http://x' } as schema.Block;
     expect(generate.chapterProblems([scene, curl], {}).join()).toContain("--oauth2-bearer");
+    const step = { id: "1", from: "a", to: "b", label: "Request", payload: "GET /x; Authorization: ******", narration: "n" };
+    const payload = { ...scene, scene: { ...(scene as { scene: object }).scene, steps: [step] } } as unknown as schema.Block;
+    expect(generate.chapterProblems([payload], {}).join()).toContain("masked");
+    expect(generate.maskedProblem("")).toBeUndefined();
   });
 
   it("shows chapters the opening diagram's steps, and nothing when there is none", () => {
