@@ -280,7 +280,13 @@ describe("second-round chapter fixes", () => {
     expect(generate.dropTitleHeading([], "Anything")).toEqual([]);
   });
 
-  it("writes guides and code books in order, other books in parallel", () => {
+  it("gives guides and code books the files so far; only hands-on guides wait step by step", () => {
+    const chapter = (...b: schema.Block[]) => ({ id: "c", title: "t", status: "done", blocks: b }) as unknown as schema.Chapter;
+    const file = { id: "f", type: "code", lang: "yaml", code: "a: 1", caption: "compose.yaml: the app" } as schema.Block;
+    const command = { id: "k", type: "code", lang: "bash", code: "ls", caption: "Run on the server." } as schema.Block;
+    expect(generate.handsOn([chapter(command, file)])).toBe(true);
+    expect(generate.handsOn([chapter(command)])).toBe(false);
+    expect(generate.handsOn([])).toBe(false);
     expect(generate.buildsFiles({ guide: true })).toBe(true);
     expect(generate.buildsFiles({ asks: { code: true } })).toBe(true);
     expect(generate.buildsFiles({ asks: { short: true } })).toBe(false);

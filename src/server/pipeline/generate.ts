@@ -1126,8 +1126,15 @@ async function writeChapters(bookId: string, provider: types.Provider, signal: A
   const worker = async (): Promise<void> => {
     for (let c = next(); c && !signal.aborted; c = next()) await writeChapter(store.get(bookId)!, c, provider, signal);
   };
-  // These chapters change the files the earlier ones wrote, so each waits for the one before.
-  const lanes = buildsFiles(store.get(bookId)) ? 1 : CHAPTER_CONCURRENCY;
+  let lanes = CHAPTER_CONCURRENCY;
+  if (store.get(bookId)?.guide) {
+    // A hands-on guide's steps change the files the earlier steps wrote, so each step waits for
+    // the one before. A guide whose first step builds no files is a design walk-through: its
+    // steps need not wait.
+    const first = next();
+    if (first && !signal.aborted) await writeChapter(store.get(bookId)!, first, provider, signal);
+    lanes = handsOn(body(store.get(bookId)!)) ? 1 : CHAPTER_CONCURRENCY;
+  }
   await Promise.all(Array.from({ length: lanes }, worker));
   for (let pass = 0; pass < CHAPTER_RETRY_PASSES && !signal.aborted; pass++) {
     const failed = body(store.get(bookId)!).filter((c) => c.status === "error" && !LASTING_FAILURE.test(c.error ?? ""));
@@ -1214,10 +1221,15 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
 
 /**
  * Whether the book's chapters build one set of files the reader keeps: a step-by-step guide, or
- * a book that asked for code. Their chapters are written in order, each seeing the files so far.
+ * a book that asked for code. Each chapter sees the files the chapters written so far built.
  */
 export function buildsFiles(book: Pick<schema.Book, "guide" | "asks"> | undefined): boolean {
   return Boolean(book?.guide || book?.asks?.code);
+}
+
+/** Whether a guide's written steps so far built files: a hands-on guide, written step after step. */
+export function handsOn(chapters: schema.Chapter[]): boolean {
+  return builtFiles(chapters).size > 0;
 }
 
 /** A file a guide's steps built: its latest text and the step that wrote it. */
