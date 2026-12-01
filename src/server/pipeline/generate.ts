@@ -30,6 +30,8 @@ export const CHAPTER_CONCURRENCY = 3;
 /** Extra passes over chapters that failed: one more try rides out a slow or dropped call without looping on a real fault. */
 export const CHAPTER_RETRY_PASSES = 1;
 
+/** A call the provider stopped at the time limit (`cli.ts`): the reply was too long to finish. */
+const TIMED_OUT = /took longer than/i;
 /** A failure that another try right away cannot fix: the provider's usage limit or quota. */
 const LASTING_FAILURE = /usage limit|rate limit|quota|hit your limit|billing/i;
 /** Rewrites asked for when a reply breaks the rules; past this the good blocks are kept. */
@@ -1123,35 +1125,45 @@ export function outlineText(book: schema.Book): string {
 /**
  * Writes the book's unwritten chapters in outline order, a few at a time. The queue is read
  * from the store each time, so chapters the reader adds, drops or renames meanwhile are honoured.
+ *
+ * A book that builds files (a guide, or a book that asked for code) writes its first chapter
+ * alone, so the others start from the project it sets up; the middle chapters at once, keeping
+ * to the files the plan fixed; and its last chapter after them, so it can list the files exactly
+ * as built. A consistency pass then fixes where the chapters written at once disagree.
  */
 async function writeChapters(bookId: string, provider: types.Provider, signal: AbortSignal): Promise<void> {
   const claimed = new Set<string>();
-  const next = (): schema.Chapter | undefined => {
+  let wrote = 0;
+  const next = (holdLast: boolean): schema.Chapter | undefined => {
     const b = store.get(bookId);
-    const c = b && body(b).find((x) => x.status !== "done" && !claimed.has(x.id));
+    const chapters = b ? body(b) : [];
+    const c = chapters.find((x, i) => x.status !== "done" && !claimed.has(x.id) && !(holdLast && i === chapters.length - 1 && i > 0));
     if (c) claimed.add(c.id);
     return c;
   };
-  const worker = async (): Promise<void> => {
-    for (let c = next(); c && !signal.aborted; c = next()) await writeChapter(store.get(bookId)!, c, provider, signal);
+  const worker = (holdLast: boolean) => async (): Promise<void> => {
+    for (let c = next(holdLast); c && !signal.aborted; c = next(holdLast)) {
+      await writeChapter(store.get(bookId)!, c, provider, signal);
+      wrote++;
+    }
   };
-  let lanes = CHAPTER_CONCURRENCY;
-  if (store.get(bookId)?.guide) {
-    // A hands-on guide's steps change the files the earlier steps wrote, so each step waits for
-    // the one before. A guide whose first step builds no files is a design walk-through: its
-    // steps need not wait.
-    const first = next();
-    if (first && !signal.aborted) await writeChapter(store.get(bookId)!, first, provider, signal);
-    lanes = handsOn(body(store.get(bookId)!)) ? 1 : CHAPTER_CONCURRENCY;
+  const lanes = (holdLast: boolean) => Promise.all(Array.from({ length: CHAPTER_CONCURRENCY }, worker(holdLast)));
+  const anchored = buildsFiles(store.get(bookId));
+  const first = anchored ? next(false) : undefined;
+  if (first && !signal.aborted) {
+    await writeChapter(store.get(bookId)!, first, provider, signal);
+    wrote++;
   }
-  await Promise.all(Array.from({ length: lanes }, worker));
+  await lanes(anchored);
+  await lanes(false);
   for (let pass = 0; pass < CHAPTER_RETRY_PASSES && !signal.aborted; pass++) {
     const failed = body(store.get(bookId)!).filter((c) => c.status === "error" && !LASTING_FAILURE.test(c.error ?? ""));
-    if (!failed.length) return;
+    if (!failed.length) break;
     log(bookId, `Trying ${failed.length} failed chapter${failed.length === 1 ? "" : "s"} again`);
     for (const c of failed) claimed.delete(c.id);
-    await Promise.all(Array.from({ length: lanes }, worker));
+    await lanes(false);
   }
+  if (anchored && wrote > 0 && !signal.aborted) await reconcile(bookId, provider, signal);
 }
 
 async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider: types.Provider, signal: AbortSignal): Promise<void> {
@@ -1170,6 +1182,8 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
   const ctx: blocks.BlockContext = { sourceIds: citable(book), repoRoot: book.repo?.root };
   const mainSources = /Main sources: (.*)/.exec(chapter.plan ?? "")?.[1]?.split(/,\s*/);
   const files = buildsFiles(book) ? builtFiles(body(store.get(book.id) ?? book).slice(0, index)) : new Map<string, BuiltFile>();
+  // The chapter's error is still the last try's here: a try that ran out of time is retried tighter.
+  const shorter = TIMED_OUT.test(chapter.error ?? "");
   try {
     const material = book.session
       ? `\n\nSESSION TRANSCRIPT:\n${transcript(book, CHAPTER_TRANSCRIPT_CHARS, [...(chapter.plan ?? "").matchAll(/\be(\d{1,6})\b/g)].map((m) => Number(m[1])), `${chapter.title}\n${chapter.plan ?? ""}`)}`
@@ -1195,6 +1209,7 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
         lead: leadText(store.get(book.id) ?? book),
         material: Boolean(book.material),
         files: builtFilesText(files),
+        shorter,
       }),
       tools: { repoRoot: book.repo?.root },
       signal,
@@ -1228,17 +1243,114 @@ async function writeChapter(book: schema.Book, chapter: schema.Chapter, provider
   }
 }
 
+/** Characters of the book the consistency pass reads: the longest graded book (9 Go chapters, 33k words) is about 227k, so this fits it with room to spare. */
+export const CONSISTENCY_BOOK_CHARS = 320_000;
+
+const ConsistencyReply = z.object({
+  edits: z
+    .array(z.object({ chapter: z.coerce.number().int(), find: z.string().min(1), replace: z.string(), why: z.string().default("") }))
+    .catch([])
+    .default([]),
+});
+export type Edit = z.infer<typeof ConsistencyReply>["edits"][number];
+
+/**
+ * The book's written chapters as one text for the consistency pass, each under a numbered
+ * heading. Code from the repository is named but not shown: it is the file itself, not editable.
+ */
+export function editorText(book: schema.Book, budget = CONSISTENCY_BOOK_CHARS): string {
+  const chapters = body(book).map((c, i) => {
+    const parts = c.status !== "done" ? ["(not written)"] : c.blocks.map((b) =>
+      b.type === "code"
+        ? b.ref ? `(code from ${b.ref.file}:${b.ref.startLine}-${b.ref.endLine})` : `\`\`\`${b.lang}${b.caption ? ` caption: ${b.caption}` : ""}\n${b.code.trimEnd()}\n\`\`\``
+        : b.type === "callout" ? `> ${b.tone}${b.title ? `: ${b.title}` : ""}\n${b.md}`
+        : blockText(b));
+    return `=== CHAPTER ${i + 1}: ${c.title} ===\n${parts.join("\n\n")}`;
+  });
+  const text = chapters.join("\n\n");
+  return text.length > budget ? `${text.slice(0, budget)}\n(the rest of the book is cut off here)` : text;
+}
+
+/** The texts an edit may change in a block: prose, a code block's code and caption, a scene's words, a quiz's explanation. */
+function editableTexts(b: schema.Block): { get: () => string; set: (t: string) => void }[] {
+  switch (b.type) {
+    case "markdown":
+    case "callout":
+      return [{ get: () => b.md, set: (t) => (b.md = t) }];
+    case "code":
+      return b.ref ? [] : [{ get: () => b.code, set: (t) => (b.code = t) }, { get: () => b.caption ?? "", set: (t) => (b.caption = t) }];
+    case "quiz":
+      return [{ get: () => b.explanation, set: (t) => (b.explanation = t) }];
+    case "scene":
+      return [...b.scene.steps, ...(b.scene.branches ?? []).flatMap((br) => br.steps)].flatMap((st) => [
+        { get: () => st.narration, set: (t: string) => (st.narration = t) },
+        { get: () => st.payload ?? "", set: (t: string) => (st.payload = t) },
+      ]);
+  }
+}
+
+/**
+ * Applies the consistency pass's edits to the book's chapters in place. An edit applies only when
+ * its text occurs exactly once in its chapter, so a misquoted or ambiguous one changes nothing.
+ *
+ * @param chapters The book's chapters after its lead, numbered from 1 as the pass saw them.
+ * @returns How many applied, and why each other one did not.
+ */
+export function applyEdits(chapters: schema.Chapter[], edits: Edit[]): { applied: number; skipped: string[] } {
+  let applied = 0;
+  const skipped: string[] = [];
+  for (const e of edits.slice(0, prompts.MAX_CONSISTENCY_EDITS)) {
+    const c = chapters[e.chapter - 1];
+    const find = e.find.trim();
+    if (!c || c.status !== "done") { skipped.push(`chapter ${e.chapter} is not a written chapter`); continue; }
+    if (!find || find === e.replace.trim()) { skipped.push(`chapter ${e.chapter}: the edit changes nothing`); continue; }
+    if (maskedProblem(e.replace)) { skipped.push(`chapter ${e.chapter}: the new text was masked`); continue; }
+    const hits = c.blocks.flatMap(editableTexts).filter((t) => t.get().includes(find));
+    const count = hits.reduce((n, t) => n + t.get().split(find).length - 1, 0);
+    if (count !== 1) { skipped.push(`chapter ${e.chapter}: the text to change occurs ${count} times`); continue; }
+    const t = hits[0]!;
+    t.set(t.get().replace(find, () => e.replace.trim()));
+    applied++;
+  }
+  return { applied, skipped };
+}
+
+/**
+ * The consistency pass: one call reads the finished book and fixes where chapters written at
+ * once disagree (names, signatures, files, tests) or explain the same thing again. It never
+ * fails the book; without it the chapters stand as written.
+ */
+async function reconcile(bookId: string, provider: types.Provider, signal: AbortSignal): Promise<void> {
+  const book = store.get(bookId);
+  if (!book || body(book).filter((c) => c.status === "done").length < 2) return;
+  log(bookId, "Checking the chapters against each other");
+  try {
+    const { value, costUsd } = await callJson<Edit[]>({
+      provider,
+      prompt: prompts.consistencyPrompt({ bookTitle: book.title, bible: book.bible, book: editorText(book) }),
+      signal,
+      check: (raw) => {
+        const reply = ConsistencyReply.safeParse(raw);
+        return reply.success ? { value: reply.data.edits, fatal: [] } : { fatal: [blocks.shapeProblem('{"edits": [...]}', reply.error)] };
+      },
+    });
+    let result = { applied: 0, skipped: [] as string[] };
+    store.update(bookId, (b) => {
+      result = applyEdits(body(b), value);
+      b.costUsd += costUsd;
+    });
+    log(bookId, `Consistency check: ${result.applied} fix${result.applied === 1 ? "" : "es"}${result.skipped.length ? `, ${result.skipped.length} skipped (${result.skipped[0]})` : ""}`);
+  } catch (e) {
+    log(bookId, `Consistency check skipped: ${(e as Error).message}`);
+  }
+}
+
 /**
  * Whether the book's chapters build one set of files the reader keeps: a step-by-step guide, or
  * a book that asked for code. Each chapter sees the files the chapters written so far built.
  */
 export function buildsFiles(book: Pick<schema.Book, "guide" | "asks"> | undefined): boolean {
   return Boolean(book?.guide || book?.asks?.code);
-}
-
-/** Whether a guide's written steps so far built files: a hands-on guide, written step after step. */
-export function handsOn(chapters: schema.Chapter[]): boolean {
-  return builtFiles(chapters).size > 0;
 }
 
 /** A file a guide's steps built: its latest text and the step that wrote it. */

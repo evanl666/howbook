@@ -37,15 +37,26 @@ export function chapterCount(length: Length, broad?: boolean, asked?: number): s
  */
 export const CHAPTER_READ_PAGES = 8;
 
+/**
+ * Lines of code a chapter shows. Writing time follows the reply's length: the Go chapters that
+ * finished in time showed 60 to 500 lines, the test chapter that showed 889 ran past the call
+ * time limit, and a reader takes in a few hundred lines of a chapter, not a whole suite.
+ */
+export const CHAPTER_CODE_LINES = 250;
+
+/** How long a chapter is when its last try ran out of time: about half a normal one, so the retry finishes. */
+export const SHORTER_CHAPTER_WORDS = 1000;
+export const SHORTER_CHAPTER_CODE_LINES = 120;
+
 /** Planning rules every book shares: one home for each idea, fixed facts, the reader's own path in. */
 export const PLAN_RULES = `PLANNING RULES:
 - Plan from the reader's vantage point: start where they meet the thing in practice (for DNS, the app and the resolver on their own machine), then go inward and deeper.
-- Chapters do not overlap. Each topic, worked example, scenario, test or failure case belongs to exactly ONE chapter: list it in that chapter's "examples". Other chapters may refer back to it but never re-tell it.
+- Chapters do not overlap. Each topic, worked example, scenario, test or failure case belongs to exactly ONE chapter: list it in that chapter's "examples". Other chapters may refer back to it but never re-tell it. The same holds for a concept or caveat the reader must understand (why a port binds to 127.0.0.1, what a reload does): one chapter explains it, in its points.
 - An introduction or "just the essentials" book first teaches the subject's core parts and how they fit together (for Raft: the roles, terms, leader election, log replication, the safety rule), then at most the one or two edge cases that matter most. It never opens in the middle of a corner case.
 - The book keeps one story. The opening diagram's example continues through the chapters, each chapter taking it one step further. A chapter that needs another scenario changes one thing from the main story and says which; it never starts a new, incompatible history. The story illustrates the subject: it never narrows what the book covers, and a book about the reader's material uses the material's own examples and cases first.
 - Anchor the book in the real world: plan where it names the real tools, products and projects, shows how the reader can observe it themselves (a real command and what its output looks like), and gives real magnitudes (sizes, timings, costs, counts) from sources.
 - Fix the book's facts once in "bible": the running example (the people, service names, domains, IPs, ports, paths, ids), versions, the language and module system of any code, and the decisions the book takes (e.g. "nginx runs in a container", "Linux 6.12"). Short "key: value" lines. Every chapter keeps to them, so pick realistic values that will work for the whole book.
-- When the book builds code the reader keeps, the bible also fixes its files, one line each: "file <path>: chapter N; <the types and functions it exports, with their signatures>". Chapters are written at the same time, so this is how they agree on each other's code.
+- When the book builds code or config files the reader keeps, the bible also fixes its files, one line each: "file <path>: chapter N[; chapter M adds <what>]; <the types and functions it exports, with their signatures, or for a config the services, ports and paths it sets>". Also fix the names every chapter shares: error codes, status codes, environment variables, routes. Chapters are written at the same time, so this is how they agree on each other's code.
 - Plan for where the reader is. A request in Chinese most likely comes from mainland China: wherever the book depends on it, plan for what works differently there (ICP filing for sites on mainland servers, mirrors for Docker Hub, npm or PyPI, services that are blocked).`;
 
 /** The plan's extra JSON fields, shared by every research prompt. */
@@ -128,6 +139,7 @@ Principles:
 - Do not hedge. The book says once, at its start, that its example values are made up; chapters never repeat it. Never write a sentence about your own sourcing or method: what is inferred, illustrative, reconstructed, not measured, not claimed, or what a version's sample shows. The page marks inferred scene steps itself. When a claim is uncertain, put "probably" inside the sentence that makes it. Never talk about your inputs (the transcript, the excerpt, the plan, "the sources given").
 - Write like a good teacher talking to one reader: connected sentences that explain (because, so, which means), an example for each idea, everyday words before terms. Prefer concrete nouns (the row, the server, the vote) to abstract ones (the boundary, the evidence, the contract). A reader should not have to read a sentence twice.
 - Facts that change over time (defaults, limits, lifetimes, prices, versions) come from a current source: the listed sources and the book's fixed facts first, a page you read only when they lack it. Say which version or date they hold for.
+- Real systems change: never assume what a real server, zone, registry or site does today (the algorithm it signs with, the size of its replies, the flags or headers it sends) from how it used to be. Say what the reader will see when they run something against a real system only when a source or your own check shows it today; otherwise build the exercise so its result does not depend on it (force the case with a flag, a local setup or a test value), or say what decides the result.
 - Anchor it in the real world (for a book about the reader's own material, only as short illustrations of its ideas): name the real tools, products and projects that do this, show how to observe it (a real command and what its output looks like), and give real magnitudes (sizes, timings, costs, counts) from sources.
 - Give only final code. Never print a draft and then correct it in the text; a block that is a sketch says so in its caption.
 - Numbers in the running example add up (counts, ranges, sums, index spans): check them before you answer.
@@ -164,7 +176,7 @@ Rules:
 - Every step shows something new. Merge near-identical steps (the same message to several replicas or partitions, a retry that changes nothing) into one step that says how many. Never pad the path to reach a step count.
 - Numbers, names and ids in payloads, state and narration agree with each other and with the text around the scene.
 - state: what changes inside an actor because of this step (a row written, a cache filled, a key derived). Use it; it makes the scene feel alive.
-- refs: cite the source ids (or code lines) that back the step. If nothing backs it, set "inferred": true. A step of the worked example that only applies a cited mechanism to the example's made-up values is backed by that source: cite it, do not mark it inferred. Keep "inferred" for claims no source states (a reason, a motive, what probably happened), so it stays a signal. A code ref names the lines of the function that does the step ({"type":"code","file":"path","startLine":N,"endLine":M}), not the whole file.
+- refs: cite the source ids (or code lines) that back the step. A step of the worked example that applies a mechanism a source describes cites that source, and is not marked inferred. A step that shows only the made-up example's own details (its names, values, its code) cites nothing: a citation there would look like support for an invented detail, so cite a source only for what it says ([u1], a text the reader gave, only for what that text itself says). Set "inferred": true only for claims no source states (a reason, a motive, what probably happened), so it stays a signal. A code ref names the lines of the function that does the step ({"type":"code","file":"path","startLine":N,"endLine":M}), not the whole file.
 - branches: add 1 or 2 realistic alternative paths when they teach something (error, cache miss, retry, timeout, expired token, resumed session). forkAfter is a main step id; rejoinAt (optional) is a later main step id where the branch returns to the main path; omit rejoinAt if the branch ends the story.
 - All step ids are unique across the main path and all branches. Every from/to/state actor must be an actor id.`;
 
@@ -278,6 +290,8 @@ export function chapterPrompt(args: {
   material?: boolean;
   /** For a guide or a book that builds code: the files the earlier chapters built, as the reader has them now. */
   files?: string;
+  /** The chapter's last try ran out of time: ask for a tighter one. */
+  shorter?: boolean;
 }): string {
   return `You are writing chapter ${args.chapterIndex + 1} of ${args.chapterCount} of the book "${args.bookTitle}".
 ${readerLine(args.level, args.knows, args.language, args.asks)}
@@ -294,7 +308,8 @@ Write from these first. Read at most ${CHAPTER_READ_PAGES} more web pages for th
 Each id names exactly one page. To cite a page that is not listed (one you read now), add it to "sources" in your reply with a new id n1, n2, ... and cite it as [n1]; never give a listed id to another page. Do not end the chapter with a list of references: the book has one.
 ${args.session ? `\nThis book is a walkthrough of a ${args.session} session; the SOURCES above include its transcript.\n${SESSION_RULES}\n` : ""}${args.repo ? "\nThis book is about a code repository. Read the files you need with your tools before writing. Code refs and file paths must be exact (real file, real line numbers you have read). Prefer showing real code with a ref over illustrations.\n" : ""}
 ${args.broad ? broadChapterRules(args.chapterIndex, args.guide, args.material) : `Write the chapter: ${args.asks?.short ? "500 to 1000" : "900 to 1800"} words of markdown in total, plus at least one scene (two if the chapter covers two processes), one or two callouts, and exactly one quiz at the end. Interleave: introduce with markdown, then the scene right where the process is described, then markdown that unpacks what the reader just watched.${args.guide ? ` It is step ${args.chapterIndex + 1} of a guide: give the work as numbered actions, starting from exactly what the previous step left.` : ""}`}
-${args.asks?.code ? "The reader asked for code: this chapter must include at least one code block with real, runnable code for what it teaches.\n" : ""}
+${args.asks?.code ? "The reader asked for code: this chapter must include at least one code block with real, runnable code for what it teaches.\n" : ""}Show at most about ${args.shorter ? SHORTER_CHAPTER_CODE_LINES : CHAPTER_CODE_LINES} lines of code in this chapter, all blocks together: the code that teaches, not every file in full. A chapter about tests shows the few tests that each prove one rule (table-driven where the language has it), not a whole suite.
+${args.shorter ? `YOUR LAST TRY AT THIS CHAPTER RAN OUT OF TIME. Write it tighter: about ${SHORTER_CHAPTER_WORDS} words of markdown and the essential code only, and read no web pages.\n` : ""}
 ${BLOCK_RULES}
 
 ${SCENE_RULES}
@@ -311,7 +326,7 @@ function broadChapterRules(index: number, guide?: boolean, material?: boolean): 
 - Code, config, a schema or a policy where a practitioner would write one (a code block, short and realistic).
 - Failure modes: what goes wrong in production, how you notice, how you contain it.
 ${guide ? `- It is step ${index + 1} of a guide followed in order: open with one sentence on what is in place from the earlier steps and what this step adds; give the work as numbered actions where the reader acts; end with a short "### What you have now" section and what the next step adds.
-- Start from exactly what the earlier steps left (the same names, paths, ports and versions). When you change a file an earlier step wrote, show its complete new version, keeping everything the earlier steps put in it. Code in one language and module system throughout.
+- Start from exactly what the earlier steps left (the same names, paths, ports and versions). When you change a file an earlier step wrote: if its current text is given above under THE FILES THE EARLIER CHAPTERS BUILT, show its complete new version made from that text; otherwise show only the part you add or change and say exactly where it goes, keeping to the file's line in the fixed facts. Code in one language and module system throughout.
 - Only what this step needs to reach its goal; leave optional extras out. Explain the inner workings only as far as the reader needs them to do the step and to fix it when it fails, in a sentence or two; the step is mostly what to do, what they should see, and how to fix the common failures. Keep the happy path easy to see: a caveat goes in only where a reader would otherwise fail, in one sentence, and an optional check (packet captures, extra tooling) is left out.
 - Start from where a real reader starts: a fresh machine (install what it lacks, with the official commands) and their own real project (for an app: its package manifest, lockfile and dependencies, installed the way production does it), not a toy that skips them.
 - Caption every file you show with its path first ("app/server.js: the whole app"), so later steps can keep to it. Caption a command with where it runs ("On the server: ..."), never with a file's path.
@@ -386,6 +401,34 @@ Write one flashcard that tests understanding of what they selected, not trivia o
 - "back": the answer in 1 to 3 short sentences of plain text, using only what the passage says. No citations, no markdown headings.
 
 Return JSON: {"front":"...","back":"..."}`;
+}
+
+/**
+ * Edits one consistency pass may make: the graded books had 2 to 8 places where chapters disagreed
+ * or explained a thing again, and a short list keeps the pass one quick call.
+ */
+export const MAX_CONSISTENCY_EDITS = 20;
+
+/**
+ * The consistency pass over a finished book whose chapters were written at the same time: it
+ * finds where they disagree or repeat each other and fixes it with exact, small edits.
+ */
+export function consistencyPrompt(args: { bookTitle: string; bible?: string; book: string }): string {
+  return `You are the editor of the book "${args.bookTitle}". Its chapters were written at the same time by different writers, so they may not fit together. Read the whole book below and fix, with small exact edits, only these two kinds of fault:
+1. Code, config and commands that do not fit together: a chapter that uses a name, signature, error code, status code, port, path, environment variable or file differently from the chapter that defines it or from the fixed facts; a new version of a file that drops what an earlier chapter put in it without saying so; code that breaks a test an earlier chapter wrote; a command that runs a file no chapter created. Make the later chapter agree with the earlier one, unless it says it changes it on purpose (then make the earlier tests and text agree with the change).
+2. Repetition: a concept, warning or caveat that an earlier chapter already explains, explained again at length (a paragraph, a callout, a quiz on the same point). Replace the repeat with one short clause that points back to the earlier chapter by its title, in the book's language. Keep the first explanation.
+Leave everything else as it is: no rewording for style, no new material, no fixing what is consistent. When the book has no such fault, return no edits.
+
+How to write an edit:
+- "chapter" is the chapter's number as headed below.
+- "find" is copied exactly, character for character, from that chapter: one or more whole lines, long enough to occur only once in it.
+- "replace" is the complete new text for those lines.
+- At most ${MAX_CONSISTENCY_EDITS} edits, the ones that would break a reader's build or understanding first.
+${args.bible?.trim() ? `\nTHE BOOK'S FIXED FACTS:\n${args.bible.trim()}\n` : ""}
+THE BOOK:
+${args.book}
+
+Return JSON: {"edits":[{"chapter":2,"find":"exact text from chapter 2","replace":"new text","why":"one short line"}]}`;
 }
 
 /** Asks the model to fix its own output. */

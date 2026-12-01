@@ -289,13 +289,50 @@ describe("second-round chapter fixes", () => {
     expect(generate.dropTitleHeading([], "Anything")).toEqual([]);
   });
 
-  it("gives guides and code books the files so far; only hands-on guides wait step by step", () => {
+  it("applies a consistency edit only where its text occurs exactly once in its chapter", () => {
     const chapter = (...b: schema.Block[]) => ({ id: "c", title: "t", status: "done", blocks: b }) as unknown as schema.Chapter;
-    const file = { id: "f", type: "code", lang: "yaml", code: "a: 1", caption: "compose.yaml: the app" } as schema.Block;
-    const command = { id: "k", type: "code", lang: "bash", code: "ls", caption: "Run on the server." } as schema.Block;
-    expect(generate.handsOn([chapter(command, file)])).toBe(true);
-    expect(generate.handsOn([chapter(command)])).toBe(false);
-    expect(generate.handsOn([])).toBe(false);
+    const code = () => ({ id: "f", type: "code", lang: "go", code: 'return errors.New("rate_limited")', caption: "middleware.go: the check" }) as schema.Block;
+    const prose = () => md("Binding to 127.0.0.1 keeps the port private. The reason is long.\n\nNext.");
+    const book = [chapter(prose()), chapter(code(), prose())];
+    const r = generate.applyEdits(book, [
+      { chapter: 2, find: '"rate_limited"', replace: '"quota_exceeded"', why: "chapter 1 names the code" },
+      { chapter: 2, find: "Binding to 127.0.0.1 keeps the port private. The reason is long.", replace: "As in Step 1, the port stays private.", why: "repeat" },
+      { chapter: 1, find: "not in the chapter", replace: "x", why: "" },
+      { chapter: 3, find: "Next.", replace: "y", why: "" },
+      { chapter: 1, find: "Next.", replace: "Next.", why: "" },
+      { chapter: 1, find: "Next.", replace: "Authorization: ******", why: "" },
+    ]);
+    expect(r.applied).toBe(2);
+    expect(r.skipped).toHaveLength(4);
+    expect((book[1]!.blocks[0] as Extract<schema.Block, { type: "code" }>).code).toBe('return errors.New("quota_exceeded")');
+    expect((book[1]!.blocks[1] as Extract<schema.Block, { type: "markdown" }>).md).toBe("As in Step 1, the port stays private.\n\nNext.");
+    expect((book[0]!.blocks[0] as Extract<schema.Block, { type: "markdown" }>).md).toContain("The reason is long.");
+    const twice = [chapter(md("Next. Next."))];
+    expect(generate.applyEdits(twice, [{ chapter: 1, find: "Next.", replace: "Then.", why: "" }])).toEqual({ applied: 0, skipped: ["chapter 1: the text to change occurs 2 times"] });
+    expect(generate.applyEdits(twice, [])).toEqual({ applied: 0, skipped: [] });
+  });
+
+  it("gives the consistency pass the chapters as numbered text, repository code by reference only", () => {
+    const repoCode = { id: "r", type: "code", lang: "ts", code: "secret()", ref: { file: "src/a.ts", startLine: 1, endLine: 9 } } as schema.Block;
+    const own = { id: "o", type: "code", lang: "go", code: "func Allow() bool", caption: "limiter.go: the API" } as schema.Block;
+    const book = {
+      chapters: [
+        { id: "lead", title: "Lead", status: "done", kind: "lead", blocks: [] },
+        { id: "a", title: "Build it", status: "done", blocks: [md("Intro"), own, repoCode] },
+        { id: "b", title: "Test it", status: "pending", blocks: [] },
+      ],
+    } as unknown as schema.Book;
+    const text = generate.editorText(book);
+    expect(text).toContain("=== CHAPTER 1: Build it ===");
+    expect(text).toContain("```go caption: limiter.go: the API\nfunc Allow() bool\n```");
+    expect(text).toContain("(code from src/a.ts:1-9)");
+    expect(text).not.toContain("secret()");
+    expect(text).toContain("=== CHAPTER 2: Test it ===\n(not written)");
+    expect(generate.editorText(book, 10)).toContain("(the rest of the book is cut off here)");
+    expect(generate.editorText({ chapters: [] } as unknown as schema.Book)).toBe("");
+  });
+
+  it("gives guides and code books the files so far", () => {
     expect(generate.buildsFiles({ guide: true })).toBe(true);
     expect(generate.buildsFiles({ asks: { code: true } })).toBe(true);
     expect(generate.buildsFiles({ asks: { short: true } })).toBe(false);
