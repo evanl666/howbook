@@ -387,6 +387,19 @@ describe("second-round chapter fixes", () => {
     expect(generate.chapterProblems([scene], {})).toEqual([]);
   });
 
+  it("sends back a chapter that talks about the writer's tools or packs code onto one line", () => {
+    const scene = { id: "sc", type: "scene", scene: { id: "x", title: "t", layout: "sequence", actors: [], steps: [] } } as unknown as schema.Block;
+    const go = (code: string) => ({ id: "g", type: "code", lang: "go", code }) as schema.Block;
+    const leak = md("The available tools here can read files but cannot execute Go. These commands were not run.");
+    expect(generate.chapterProblems([scene, leak], {}).join()).toContain("your own tools");
+    expect(generate.chapterProblems([scene, md("以上命令未实际运行。")], {}).join()).toContain("your own tools");
+    expect(generate.chapterProblems([scene, md("The hook was not run because the tools in the image are old.")], {})).toEqual([]);
+    expect(generate.packedCode(go("apiMux:=http.NewServeMux(); a:=1; b:=2; c:=3"))).toBe(true);
+    expect(generate.packedCode(go('for i := 0; i < n; i++ {\n\tfmt.Println("a; b; c; d")\n}'))).toBe(false);
+    expect(generate.packedCode({ id: "s", type: "code", lang: "bash", code: "set -e; cd app; go test ./...; go vet ./..." } as schema.Block)).toBe(false);
+    expect(generate.chapterProblems([scene, go("x := 1; y := 2; z := 3; w := 4")], {}).join()).toContain("one statement per line");
+  });
+
   it("flags text a provider masked as a secret", () => {
     const scene = { id: "sc", type: "scene", scene: { id: "x", title: "t", layout: "sequence", actors: [], steps: [] } } as unknown as schema.Block;
     expect(generate.chapterProblems([scene, md("Send the header ****** to the gateway.")], {}).join()).toContain("masked");
