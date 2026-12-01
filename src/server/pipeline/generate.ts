@@ -1141,19 +1141,20 @@ async function writeChapters(bookId: string, provider: types.Provider, signal: A
     if (c) claimed.add(c.id);
     return c;
   };
+  const write = async (c: schema.Chapter): Promise<void> => {
+    await writeChapter(store.get(bookId)!, c, provider, signal);
+    wrote++;
+    // A chapter that ran out of time tries again tighter at once, so the chapters after it, the last one above all, see it written.
+    const after = body(store.get(bookId)!).find((x) => x.id === c.id);
+    if (after?.status === "error" && TIMED_OUT.test(after.error ?? "") && !signal.aborted) await writeChapter(store.get(bookId)!, after, provider, signal);
+  };
   const worker = (holdLast: boolean) => async (): Promise<void> => {
-    for (let c = next(holdLast); c && !signal.aborted; c = next(holdLast)) {
-      await writeChapter(store.get(bookId)!, c, provider, signal);
-      wrote++;
-    }
+    for (let c = next(holdLast); c && !signal.aborted; c = next(holdLast)) await write(c);
   };
   const lanes = (holdLast: boolean) => Promise.all(Array.from({ length: CHAPTER_CONCURRENCY }, worker(holdLast)));
   const anchored = buildsFiles(store.get(bookId));
   const first = anchored ? next(false) : undefined;
-  if (first && !signal.aborted) {
-    await writeChapter(store.get(bookId)!, first, provider, signal);
-    wrote++;
-  }
+  if (first && !signal.aborted) await write(first);
   await lanes(anchored);
   await lanes(false);
   for (let pass = 0; pass < CHAPTER_RETRY_PASSES && !signal.aborted; pass++) {
