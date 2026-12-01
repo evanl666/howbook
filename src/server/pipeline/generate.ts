@@ -1271,27 +1271,45 @@ export function editorText(book: schema.Book, budget = CONSISTENCY_BOOK_CHARS): 
   return text.length > budget ? `${text.slice(0, budget)}\n(the rest of the book is cut off here)` : text;
 }
 
-/** The texts an edit may change in a block: prose, a code block's code and caption, a scene's words, a quiz's explanation. */
-function editableTexts(b: schema.Block): { get: () => string; set: (t: string) => void }[] {
+type EditableText = { get: () => string; set: (t: string) => void };
+
+/** The texts an edit may change in a block: every piece of wording the consistency pass is shown, except a repository file's code. */
+function editableTexts(b: schema.Block): EditableText[] {
   switch (b.type) {
     case "markdown":
-    case "callout":
       return [{ get: () => b.md, set: (t) => (b.md = t) }];
+    case "callout":
+      return [{ get: () => b.md, set: (t) => (b.md = t) }, { get: () => b.title ?? "", set: (t) => (b.title = t) }];
     case "code":
       return b.ref ? [] : [{ get: () => b.code, set: (t) => (b.code = t) }, { get: () => b.caption ?? "", set: (t) => (b.caption = t) }];
     case "quiz":
-      return [{ get: () => b.explanation, set: (t) => (b.explanation = t) }];
+      return [
+        { get: () => b.question, set: (t) => (b.question = t) },
+        ...b.options.map((_, i): EditableText => ({ get: () => b.options[i]!, set: (t) => (b.options[i] = t) })),
+        { get: () => b.explanation, set: (t) => (b.explanation = t) },
+      ];
     case "scene":
-      return [...b.scene.steps, ...(b.scene.branches ?? []).flatMap((br) => br.steps)].flatMap((st) => [
-        { get: () => st.narration, set: (t: string) => (st.narration = t) },
-        { get: () => st.payload ?? "", set: (t: string) => (st.payload = t) },
-      ]);
+      return [
+        { get: () => b.scene.title, set: (t: string) => (b.scene.title = t) },
+        ...[...b.scene.steps, ...(b.scene.branches ?? []).flatMap((br) => br.steps)].flatMap((st): EditableText[] => [
+          { get: () => st.label, set: (t) => (st.label = t) },
+          { get: () => st.narration, set: (t) => (st.narration = t) },
+          { get: () => st.payload ?? "", set: (t) => (st.payload = t) },
+        ]),
+      ];
   }
+}
+
+/** The places `find` occurs among the chapters' editable texts, counting each occurrence. */
+function occurrences(chapters: schema.Chapter[], find: string): { hits: EditableText[]; count: number } {
+  const hits = chapters.flatMap((c) => c.blocks.flatMap(editableTexts)).filter((t) => t.get().includes(find));
+  return { hits, count: hits.reduce((n, t) => n + t.get().split(find).length - 1, 0) };
 }
 
 /**
  * Applies the consistency pass's edits to the book's chapters in place. An edit applies only when
- * its text occurs exactly once in its chapter, so a misquoted or ambiguous one changes nothing.
+ * its text occurs exactly once in its chapter (or, when the pass named the wrong chapter and the
+ * text is not there, exactly once in the whole book), so a misquoted or ambiguous one changes nothing.
  *
  * @param chapters The book's chapters after its lead, numbered from 1 as the pass saw them.
  * @returns How many applied, and why each other one did not.
@@ -1305,8 +1323,8 @@ export function applyEdits(chapters: schema.Chapter[], edits: Edit[]): { applied
     if (!c || c.status !== "done") { skipped.push(`chapter ${e.chapter} is not a written chapter`); continue; }
     if (!find || find === e.replace.trim()) { skipped.push(`chapter ${e.chapter}: the edit changes nothing`); continue; }
     if (maskedProblem(e.replace)) { skipped.push(`chapter ${e.chapter}: the new text was masked`); continue; }
-    const hits = c.blocks.flatMap(editableTexts).filter((t) => t.get().includes(find));
-    const count = hits.reduce((n, t) => n + t.get().split(find).length - 1, 0);
+    let { hits, count } = occurrences([c], find);
+    if (count === 0) ({ hits, count } = occurrences(chapters.filter((x) => x.status === "done"), find));
     if (count !== 1) { skipped.push(`chapter ${e.chapter}: the text to change occurs ${count} times`); continue; }
     const t = hits[0]!;
     t.set(t.get().replace(find, () => e.replace.trim()));

@@ -421,7 +421,7 @@ Leave everything else as it is: no rewording for style, no new material, no fixi
 
 How to write an edit:
 - "chapter" is the chapter's number as headed below.
-- "find" is copied exactly, character for character, from that chapter: one or more whole lines, long enough to occur only once in it.
+- "find" is copied exactly, character for character, from that chapter: one or more whole lines from a single paragraph, code block, diagram step or quiz (never across two), long enough to occur only once in it.
 - "replace" is the complete new text for those lines.
 - At most ${MAX_CONSISTENCY_EDITS} edits, the ones that would break a reader's build or understanding first.
 ${args.bible?.trim() ? `\nTHE BOOK'S FIXED FACTS:\n${args.bible.trim()}\n` : ""}

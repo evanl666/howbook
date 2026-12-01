@@ -312,6 +312,22 @@ describe("second-round chapter fixes", () => {
     expect(generate.applyEdits(twice, [])).toEqual({ applied: 0, skipped: [] });
   });
 
+  it("applies a consistency edit the pass filed under the wrong chapter, and edits labels and quiz options", () => {
+    const quiz = { id: "q", type: "quiz", question: "Which code?", options: ["rate_limited", "busy"], answer: 0, explanation: "See step 1." } as schema.Block;
+    const scene = { id: "s", type: "scene", scene: { id: "x", title: "Reject", layout: "sequence", actors: [], steps: [{ id: "s1", from: "a", to: "b", label: "Return rate_limited", narration: "The limiter says no." }] } } as unknown as schema.Block;
+    const book = [
+      { id: "a", title: "t", status: "done", blocks: [quiz] },
+      { id: "b", title: "t", status: "done", blocks: [scene] },
+    ] as unknown as schema.Chapter[];
+    const r = generate.applyEdits(book, [
+      { chapter: 1, find: "Return rate_limited", replace: "Return quota_exceeded", why: "" },
+      { chapter: 2, find: "rate_limited", replace: "quota_exceeded", why: "" },
+    ]);
+    expect(r).toEqual({ applied: 2, skipped: [] });
+    expect((scene as Extract<schema.Block, { type: "scene" }>).scene.steps[0]!.label).toBe("Return quota_exceeded");
+    expect((quiz as Extract<schema.Block, { type: "quiz" }>).options).toEqual(["quota_exceeded", "busy"]);
+  });
+
   it("gives the consistency pass the chapters as numbered text, repository code by reference only", () => {
     const repoCode = { id: "r", type: "code", lang: "ts", code: "secret()", ref: { file: "src/a.ts", startLine: 1, endLine: 9 } } as schema.Block;
     const own = { id: "o", type: "code", lang: "go", code: "func Allow() bool", caption: "limiter.go: the API" } as schema.Block;
