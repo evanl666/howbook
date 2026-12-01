@@ -1474,6 +1474,20 @@ const META_TALK = /\b(?:illustrative|for illustration|not (?:a )?measured|recons
 /** A chapter may say a couple of these where they matter; more is the hedging the reader tires of. */
 const META_TALK_ALLOWED = 2;
 
+/** Sentences about the writer's own tools ("the tools here cannot execute Go", "these commands were not run"): never part of the book. */
+const TOOL_TALK = /\b(?:(?:available |my |the )tools?(?: here)?(?: [\w ,]{0,30})? (?:can only|cannot|can't|could not|couldn't|do not|don't)|(?:these|the above|those) (?:commands|tests|steps) (?:were|have) not (?:been )?(?:run|executed)|I (?:could|can)(?:not|n't) (?:run|execute))\b|(?:这些|以上|上述)(?:命令|测试)(?:都)?(?:并)?未(?:实际)?(?:运行|执行)|(?:工具|环境)(?:只能|无法)(?:读取|运行|执行)/gi;
+
+/** Languages whose statements go one per line; a shell one-liner joined with ";" is normal and not checked. */
+const LAID_OUT_LANGS = new Set(["go", "ts", "typescript", "js", "javascript", "tsx", "jsx", "java", "rust", "rs", "c", "cpp", "csharp", "cs", "kotlin", "swift", "python", "py"]);
+/** Statement separators on one line past which code is packed: a Go or C `for` header has two. */
+const PACKED_SEPARATORS = 3;
+
+/** Whether a code block packs several statements onto lines to look shorter. */
+export function packedCode(b: schema.Block): boolean {
+  if (b.type !== "code" || b.ref || !LAID_OUT_LANGS.has(b.lang.toLowerCase())) return false;
+  return b.code.split("\n").some((line) => (line.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`/g, '""').match(/;\s*\S/g)?.length ?? 0) >= PACKED_SEPARATORS);
+}
+
 /** Six or more asterisks in a row: what a provider leaves where it masked a secret-looking phrase mid-sentence. */
 const MASKED_TEXT = /.{0,30}\*{6,}.{0,30}/;
 
@@ -1547,6 +1561,9 @@ export function chapterProblems(written: schema.Block[], book: Pick<schema.Book,
   const meta = prose.join("\n").match(META_TALK) ?? [];
   const masked = maskedProblem(written.map((b) => (b.type === "code" ? b.code : b.type === "scene" ? sceneText(b.scene) : b.type === "markdown" || b.type === "callout" ? b.md : "")).join("\n"));
   if (meta.length > META_TALK_ALLOWED) out.push(`remove the sentences about your own sourcing or method (${[...new Set(meta.map((m) => m.toLowerCase()))].slice(0, 4).map((m) => `"${m}"`).join(", ")}): state the facts; put "probably" inside a sentence whose claim is uncertain`);
+  const tools = prose.join("\n").match(TOOL_TALK);
+  if (tools) out.push(`remove what you say about your own tools ("${tools[0]}"): give each command with the output the reader should see, as a check they run`);
+  if (written.some(packedCode)) out.push("a code block packs several statements onto one line: lay the code out normally, one statement per line, and show less of it if the chapter runs long");
   if (masked) out.push(masked);
   if (book.broad) {
     const sections = written.filter((b) => b.type === "markdown").reduce((n, b) => n + (b.md.match(/^###\s/gm)?.length ?? 0), 0);
