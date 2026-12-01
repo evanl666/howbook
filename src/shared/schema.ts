@@ -354,6 +354,23 @@ export const Book = z.object({
   broad: z.boolean().optional(),
   /** A guide the reader follows in order: each chapter is one step that builds on the last. */
   guide: z.boolean().optional(),
+  /** The level was read from the request ("for a beginner"), not picked by the reader. */
+  levelAuto: z.boolean().optional(),
+  /** What the request's wording asks of the book, kept so every stage honours it. */
+  asks: z
+    .object({
+      /** The chapter count asked for ("no more than 3 chapters"). */
+      chapters: z.number().int().positive().optional(),
+      /** "short", "just the essentials". */
+      short: z.boolean().optional(),
+      /** The reader wants code in the chapters. */
+      code: z.boolean().optional(),
+      /** What to emphasise, in the reader's words. */
+      focus: z.string().optional(),
+    })
+    .optional(),
+  /** The plan's fixed facts (running example, names, versions, decisions) every chapter keeps to. */
+  bible: z.string().optional(),
   /** For diagram mode: what the diagram was imported from. */
   origin: FlowOrigin.optional(),
   session: SessionRef.optional(),

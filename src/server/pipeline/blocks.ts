@@ -3,6 +3,7 @@
  * shapes validated, scenes repaired, and repository code copied from the real file.
  */
 import * as crypto from "node:crypto";
+import type * as z from "zod";
 import * as repoTools from "../repoTools";
 import * as scene from "../../shared/scene";
 import * as schema from "../../shared/schema";
@@ -103,6 +104,26 @@ function zodMessage(err: { issues: { path: PropertyKey[]; message: string }[] })
     .join("; ");
 }
 
+/** A markdown link reference definition ("[s1]: https://..."), which would turn a citation into a plain link. */
+const LINK_DEFINITION = /^ {0,3}\[[^\]\n]+\]:\s*(<[^>]*>|\S+)(\s+("[^"]*"|'[^']*'|\([^)]*\)))?\s*$/;
+const FENCE = /^ {0,3}(```|~~~)/;
+
+/**
+ * Drops markdown link reference definitions outside code fences. Models add them as a
+ * reference list at the end; they hide the line and make "[s1]" a link instead of a citation.
+ *
+ * @param md Markdown text; may be empty.
+ * @returns The text without definition lines and without the blank lines they leave at the end.
+ */
+export function stripLinkDefinitions(md: string): string {
+  let fenced = false;
+  const kept = md.split("\n").filter((l) => {
+    if (FENCE.test(l)) fenced = !fenced;
+    return fenced || !LINK_DEFINITION.test(l);
+  });
+  return kept.join("\n").replace(/\s+$/, "");
+}
+
 /**
  * Validates and repairs a list of raw blocks from the model.
  *
@@ -143,6 +164,11 @@ export function normalizeBlocks(raw: unknown, ctx: BlockContext): NormalizedBloc
       return;
     }
     let block = parsed.data;
+    if (block.type === "markdown" || block.type === "callout") {
+      const md = stripLinkDefinitions(block.md);
+      if (!md.trim() && block.type === "markdown") return;
+      block = { ...block, md };
+    }
 
     if (block.type === "scene") {
       const checked = scene.validateScene(block.scene, { sourceIds: ctx.sourceIds, fileLines });
@@ -194,4 +220,19 @@ export function checkScene(raw: unknown, sourceIds: Set<string>, repoRoot?: stri
   const n = normalizeBlocks([{ type: "scene", scene: raw }], { sourceIds, repoRoot });
   const block = n.blocks[0];
   return { scene: block?.type === "scene" ? block.scene : undefined, fatal: n.fatal };
+}
+
+/** Field problems named in a shape error; more than this many say little more. */
+const MAX_SHAPE_ISSUES = 4;
+
+/**
+ * Why a reply does not have the expected shape, naming the fields at fault (e.g.
+ * `takeaway: expected string, received array`), so the repair round can fix exactly those.
+ *
+ * @param shape The expected shape, as shown to the model.
+ * @param error The validation error; with no issues only the shape is named.
+ */
+export function shapeProblem(shape: string, error: z.ZodError): string {
+  const issues = error.issues.slice(0, MAX_SHAPE_ISSUES).map((i) => `${i.path.length ? i.path.join(".") : "(reply)"}: ${i.message}`);
+  return `reply must be ${shape}${issues.length ? ` (${issues.join("; ")})` : ""}`;
 }

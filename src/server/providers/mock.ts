@@ -40,6 +40,7 @@ function reply(prompt: string): unknown {
     return {
       title: "How login works",
       subtitle: "From the click to the cookie",
+      bible: ["user: ada@example.com (id 42)", "session cookie: sid=9f2c…"],
       sources: [{ id: "s1", title: "OWASP Authentication Cheat Sheet", url: "https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html", publisher: "OWASP", excerpt: "Use generic error messages; hash passwords with a slow algorithm." }],
       glossary: [{ term: "Session", definition: "Server-side memory of who you are, found by an id in a cookie." }],
       chapters: [
@@ -66,6 +67,8 @@ function reply(prompt: string): unknown {
     };
   }
   if (prompt.includes("Name the learning book")) return { title: "How login works" };
+  // Only a title: the wording-based reading of the request stays, so tests stay predictable.
+  if (prompt.includes("Read what they ask for")) return { title: "How login works" };
   if (prompt.includes("saved a passage as a flashcard")) {
     return { front: "Why is argon2 slow on purpose?", back: "So each guess costs an attacker real time." };
   }

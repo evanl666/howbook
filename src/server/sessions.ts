@@ -539,19 +539,50 @@ const within = (dir: string, root: string): boolean => {
  * @param options.minSteps - Fewer steps than this is a probe, left out (default MIN_STEPS).
  * @param options.homes - Where the agents keep their logs.
  */
-export function listSessions(options: { limit?: number; cwd?: string; scanned?: number; minSteps?: number; homes?: Homes } = {}): SessionInfo[] {
+export function listSessions(options: ListOptions = {}): SessionInfo[] {
+  return finish([...sessionInfos(options)], options);
+}
+
+/**
+ * `listSessions` without holding the server: it yields to other requests between log files, so a
+ * slow disk (hundreds of logs, a busy machine) never freezes the app.
+ */
+export async function listSessionsAsync(options: ListOptions = {}): Promise<SessionInfo[]> {
+  const out: SessionInfo[] = [];
+  for (const info of sessionInfos(options, true)) {
+    if (info) out.push(info);
+    await new Promise((r) => setImmediate(r));
+  }
+  return finish(out, options);
+}
+
+export interface ListOptions {
+  limit?: number;
+  cwd?: string;
+  scanned?: number;
+  minSteps?: number;
+  homes?: Homes;
+}
+
+/** Each matching session; with `ticks`, also undefined after each file checked, as a point to yield. */
+function sessionInfos(options: ListOptions, ticks: true): Generator<SessionInfo | undefined>;
+function sessionInfos(options: ListOptions): Generator<SessionInfo>;
+function* sessionInfos(options: ListOptions, ticks = false): Generator<SessionInfo | undefined> {
   const homes = options.homes ?? defaultHomes();
   const want = options.cwd ? path.resolve(options.cwd) : undefined;
   const minSteps = options.minSteps ?? MIN_STEPS;
-  const out: SessionInfo[] = [];
   for (const agent of AGENTS) {
     for (const { file, mtime } of candidates(agent, homes).slice(0, options.scanned ?? FILES_SCANNED)) {
+      if (ticks) yield undefined;
       if (want && !within(quickCwd(agent, file) || "/", want)) continue;
       const info = headInfo(agent, file, mtime);
       if (info.steps < minSteps || !info.prompts || isOwnRun(agent, file, info)) continue;
-      out.push(info);
+      yield info;
     }
   }
+}
+
+function finish(out: SessionInfo[], options: ListOptions): SessionInfo[] {
   out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   return options.limit ? out.slice(0, options.limit) : out;
 }
@@ -566,6 +597,94 @@ function line(s: SessionStep, textCap: number, resultCap: number): string {
   return `${head} TOOL ${s.tool}: ${clip(s.text, textCap)}${writes}${res}`;
 }
 
+/** Steps shown before a step the caller asked about: the request that led to it. */
+const FOCUS_BEFORE = 2;
+/** A step asked about is followed until the agent has spoken this many times: its result and its report. */
+const FOCUS_AGENT_REPLIES = 2;
+/** Nor further than this many steps, so one focus cannot take the whole budget. */
+const FOCUS_SPAN = 40;
+/** The detail level (index into DETAIL) for a step the caller cited. */
+const FOCUS_DETAIL = 1;
+/** And for the steps around it: enough to see what a command returned. */
+const NEAR_DETAIL = 2;
+/** Messages about the topic may fill the transcript up to this share, so the rest of the session still shows. */
+const RELEVANT_SHARE = 0.6;
+
+/** A turn's report (the agent's last message before the person writes again), clipped to its results. */
+const TURN_REPORT_CHARS = 800;
+
+/**
+ * The agent's report on each request: its last message before the next USER step, and its last
+ * message of all. In a long session this is where the results of a turn are, often many steps
+ * after the request.
+ *
+ * @returns Step indexes, ascending; empty when the agent never spoke.
+ */
+export function turnReports(steps: SessionStep[]): number[] {
+  const out: number[] = [];
+  let last = -1;
+  steps.forEach((s, i) => {
+    if (s.kind === "user" && last >= 0) {
+      out.push(last);
+      last = -1;
+    } else if (s.kind === "agent") last = i;
+  });
+  if (last >= 0) out.push(last);
+  return out;
+}
+
+/** A topic term that many of the agent's messages use is not distinctive; above this share it is ignored. */
+const TERM_MAX_SHARE = 0.03;
+/** But a term in this many messages or fewer always counts, however short the session. */
+const TERM_MIN_COUNT = 3;
+
+/**
+ * The agent's messages about a topic, most relevant first: those that use the topic's
+ * distinctive names and identifiers (people, functions, commit hashes), the words few of the
+ * agent's other messages use.
+ *
+ * @param topic Free text, e.g. a chapter plan; its words of 4+ letters, identifiers and hashes are the terms.
+ * @returns Step indexes; empty for an empty topic or a session with no agent messages.
+ */
+export function relevantSteps(steps: SessionStep[], topic: string): number[] {
+  const agent = steps.flatMap((s, i) => (s.kind === "agent" ? [{ i, text: s.text.toLowerCase() }] : []));
+  if (!topic.trim() || !agent.length) return [];
+  const words = new Set((topic.match(/[A-Za-z][\w-]{3,}|\b[0-9a-f]{7,40}\b/g) ?? []).map((w) => w.toLowerCase()));
+  const limit = Math.max(TERM_MIN_COUNT, Math.floor(agent.length * TERM_MAX_SHARE));
+  const terms = [...words].filter((w) => {
+    const n = agent.filter((a) => a.text.includes(w)).length;
+    return n > 0 && n <= limit;
+  });
+  if (!terms.length) return [];
+  return agent
+    .map((a) => ({ i: a.i, hits: terms.filter((t) => a.text.includes(t)).length }))
+    .filter((a) => a.hits > 0)
+    .sort((a, b) => b.hits - a.hits || b.i - a.i)
+    .map((a) => a.i);
+}
+
+/**
+ * The step indexes around the steps a caller asked about (by step number): a little before each,
+ * after it until the agent has reported back, and the agent's report at the end of that turn.
+ */
+export function focusWindows(steps: SessionStep[], focus: number[]): Set<number> {
+  const at = new Map(steps.map((s, i) => [s.n, i]));
+  const reports = turnReports(steps);
+  const out = new Set<number>();
+  for (const n of focus) {
+    const start = at.get(n);
+    if (start === undefined) continue;
+    let replies = 0;
+    for (let i = Math.max(0, start - FOCUS_BEFORE); i < steps.length && i <= start + FOCUS_SPAN && replies < FOCUS_AGENT_REPLIES; i++) {
+      out.add(i);
+      if (i > start && steps[i]!.kind === "agent") replies++;
+    }
+    const report = reports.find((r) => r >= start);
+    if (report !== undefined) out.add(report);
+  }
+  return out;
+}
+
 /** Detail levels tried from richest to leanest until the transcript fits. */
 const DETAIL = [
   [1500, 600],
@@ -575,22 +694,75 @@ const DETAIL = [
   [120, 0],
 ] as const;
 
+/** The agent's last message is usually its summary of what it did: kept longer than other steps. */
+export const LAST_AGENT_CHARS = 2000;
+
+/**
+ * Indexes 0..n-1 in an order that covers the range evenly at every prefix: the ends, the
+ * middle, then the quarters, the eighths and so on. Taking a prefix keeps an even sample.
+ *
+ * @param n How many items; 0 gives an empty list.
+ */
+export function spreadOrder(n: number): number[] {
+  if (n <= 0) return [];
+  const order: number[] = [0];
+  const seen = new Set(order);
+  if (n > 1) {
+    order.push(n - 1);
+    seen.add(n - 1);
+  }
+  let spans: [number, number][] = [[0, n - 1]];
+  while (spans.length) {
+    const next: [number, number][] = [];
+    for (const [a, b] of spans) {
+      if (b - a < 2) continue;
+      const mid = Math.floor((a + b) / 2);
+      if (!seen.has(mid)) {
+        seen.add(mid);
+        order.push(mid);
+      }
+      next.push([a, mid], [mid, b]);
+    }
+    spans = next;
+  }
+  return order;
+}
+
 /**
  * The session as an indexed transcript that fits a budget: long sessions lose
- * detail first, then their middle steps (failures and prompts are kept).
+ * detail first, then quiet steps spread evenly over the session (prompts, failures,
+ * the agent's messages and its last word are kept).
  *
  * @param steps - Parsed steps; may be empty.
  * @param budget - Maximum characters.
  */
-export function renderTranscript(steps: SessionStep[], budget = TRANSCRIPT_CHARS): string {
+export function renderTranscript(steps: SessionStep[], budget = TRANSCRIPT_CHARS, focus: number[] = [], topic = ""): string {
   if (!steps.length) return "(The session has no steps.)";
+  const lastAgent = steps.map((s) => s.kind).lastIndexOf("agent");
   for (const [textCap, resultCap] of DETAIL) {
-    const text = steps.map((s) => line(s, textCap, resultCap)).join("\n");
+    const text = steps.map((s, i) => line(s, i === lastAgent ? Math.max(textCap, LAST_AGENT_CHARS) : textCap, resultCap)).join("\n");
     if (text.length <= budget) return text;
   }
-  // Still too long: keep prompts, failures and the first and last stretch; drop the quiet middle.
+  // Still too long: keep prompts, the steps the caller asked about with what followed them, the
+  // agent's last word, its report on each request, failures and what it said, then spread the rest evenly over the session, so
+  // the middle of a long session is not lost.
   const [textCap] = DETAIL[DETAIL.length - 1]!;
-  const lines = steps.map((s) => ({ s, text: line(s, textCap, s.failed ? 160 : 0) }));
+  const [focusText, focusResult] = DETAIL[FOCUS_DETAIL]!;
+  const [nearText, nearResult] = DETAIL[NEAR_DETAIL]!;
+  const cited = new Set(focus);
+  const near = focusWindows(steps, focus);
+  const reports = turnReports(steps);
+  const relevant = relevantSteps(steps, topic);
+  const isReport = new Set([...reports, ...relevant]);
+  const lines = steps.map((s, i) => ({
+    s,
+    text:
+      i === lastAgent ? line(s, LAST_AGENT_CHARS, 0)
+      : cited.has(s.n) ? line(s, s.kind === "agent" ? LAST_AGENT_CHARS : focusText, focusResult)
+      : isReport.has(i) || (near.has(i) && s.kind === "agent") ? line(s, TURN_REPORT_CHARS, 0)
+      : near.has(i) ? line(s, nearText, nearResult)
+      : line(s, textCap, s.failed ? 160 : 0),
+  }));
   const keep = new Set<number>();
   let used = 0;
   const take = (i: number): void => {
@@ -598,11 +770,15 @@ export function renderTranscript(steps: SessionStep[], budget = TRANSCRIPT_CHARS
     keep.add(i);
     used += lines[i]!.text.length + 1;
   };
-  lines.forEach((l, i) => (l.s.kind === "user" || l.s.failed) && take(i));
-  for (let i = 0, j = lines.length - 1; i <= j; i++, j--) {
-    take(i);
-    take(j);
-  }
+  lines.forEach((l, i) => l.s.kind === "user" && take(i));
+  lines.forEach((l, i) => cited.has(l.s.n) && take(i));
+  if (lastAgent >= 0) take(lastAgent);
+  for (const i of relevant) if (used < budget * RELEVANT_SHARE) take(i);
+  for (const i of [...near].sort((a, b) => a - b)) take(i);
+  for (const i of reports) take(i);
+  lines.forEach((l, i) => l.s.failed && take(i));
+  lines.forEach((l, i) => l.s.kind === "agent" && take(i));
+  for (const i of spreadOrder(lines.length)) take(i);
   const out: string[] = [];
   let skipped = 0;
   lines.forEach((l, i) => {

@@ -157,7 +157,8 @@ const NewBookBody = z.object({
   sessionAgent: schema.AgentKind.optional(),
   diagram: z.object({ format: z.enum(["mermaid", "trace", "json"]), text: z.string() }).optional(),
   depth: z.enum(["quick", "full"]).optional(),
-  level: schema.Level.default("intermediate"),
+  /** auto: read from the request; intermediate when it says nothing. */
+  level: z.union([schema.Level, z.literal("auto")]).default("auto"),
   knows: z.string().optional(),
   language: z.string().optional(),
   length: z.enum(["short", "standard", "deep"]).optional(),
@@ -534,7 +535,7 @@ export function createApp(): hono.Hono {
   });
 
   // Coding-agent sessions on this computer, for walkthroughs.
-  app.get("/api/sessions", (c) => c.json({ sessions: sessions.listSessions({ limit: SESSION_LIST_LIMIT, cwd: c.req.query("cwd") || undefined }) }));
+  app.get("/api/sessions", async (c) => c.json({ sessions: await sessions.listSessionsAsync({ limit: SESSION_LIST_LIMIT, cwd: c.req.query("cwd") || undefined }) }));
 
   app.get("/api/review", (c) => {
     const nowIso = new Date().toISOString();

@@ -5,6 +5,7 @@
 import * as childProcess from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import * as util from "node:util";
 import * as repoTools from "../repoTools";
 import * as sessions from "../sessions";
 
@@ -33,40 +34,48 @@ export interface RepoContext {
   sessions: AgentSession[];
 }
 
-function git(root: string, args: string[]): string | undefined {
+const execFile = util.promisify(childProcess.execFile);
+
+async function git(root: string, args: string[]): Promise<string | undefined> {
   try {
-    return childProcess.execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 16 * 1024 * 1024 }).trim();
+    return (await execFile("git", args, { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 })).stdout.trim();
   } catch {
     return undefined;
   }
 }
 
 /**
- * Gathers the repository context.
+ * Gathers the repository context. Asynchronous throughout: on a busy machine git and the agents'
+ * session logs can take minutes, and the server must keep answering meanwhile.
  *
  * @param root - An existing directory (a git repository or a plain folder).
  * @throws Error when root is not a directory.
  */
-export function scan(root: string): RepoContext {
+export async function scan(root: string): Promise<RepoContext> {
   if (!fs.statSync(root).isDirectory()) throw new Error(`${root} is not a folder`);
-  const files = repoTools.listFiles(root);
+  const files = await repoTools.listFilesAsync(root);
   const readmeFile = files.find((f) => /^readme(\.[a-z]+)?$/i.test(f));
   const readme = readmeFile ? repoTools.readLines(root, readmeFile, 1, README_LINES) : undefined;
   const manifests = MANIFESTS.filter((m) => files.includes(m)).map((file) => ({
     file,
     text: repoTools.readLines(root, file, 1, 80),
   }));
-  const log = git(root, ["log", `-n${GIT_COMMITS}`, "--date=short", "--pretty=format:%h %ad %s"]);
+  const log = await git(root, ["log", `-n${GIT_COMMITS}`, "--date=short", "--pretty=format:%h %ad %s"]);
   return {
     name: path.basename(path.resolve(root)),
-    head: git(root, ["rev-parse", "--short", "HEAD"]),
+    head: await headOf(root),
     files,
     readme,
     manifests,
     commits: log ? log.split("\n") : [],
     // Any session with a real prompt counts here: even short ones show how the repo was asked for.
-    sessions: sessions.listSessions({ cwd: root, scanned: SESSION_FILES_SCANNED, minSteps: 1, limit: MAX_SESSIONS }),
+    sessions: await sessions.listSessionsAsync({ cwd: root, scanned: SESSION_FILES_SCANNED, minSteps: 1, limit: MAX_SESSIONS }),
   };
+}
+
+/** The repository's current commit, short; undefined outside git. */
+export function headOf(root: string): Promise<string | undefined> {
+  return git(root, ["rev-parse", "--short", "HEAD"]);
 }
 
 /** The context as prompt text. */

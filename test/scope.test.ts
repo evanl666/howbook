@@ -57,6 +57,14 @@ describe("broad book prompts", () => {
     expect(broad).toContain("step 3 of a guide");
     expect(broad).toContain("### What you have now");
   });
+
+  it("keeps a book on the reader's material and shows chapters the opening diagram", () => {
+    const args = { bookTitle: "B", plan: "1. A", chapterIndex: 0, chapterCount: 6, chapter: "Title: A", sources: "", level: "intermediate" as const, knows: "", language: "English", repo: false, broad: true };
+    expect(prompts.chapterPrompt(args)).not.toContain("reader's material");
+    expect(prompts.chapterPrompt({ ...args, material: true })).toContain("teaches the reader's material");
+    expect(prompts.chapterPrompt(args)).not.toContain("THE OPENING DIAGRAM");
+    expect(prompts.chapterPrompt({ ...args, lead: "1. Ask the resolver" })).toContain("THE OPENING DIAGRAM the reader has already watched");
+  });
 });
 
 describe("merging sources from calls that number them independently", () => {
@@ -67,7 +75,7 @@ describe("merging sources from calls that number them independently", () => {
     const b = book();
     const map = generate.mergeSources(b, [{ id: "s1", title: "Plan C", url: "https://c.example" }, { id: "s2", title: "Same as B", url: "http://www.b.example/y" }, { id: "s3", title: "Plan D", url: "https://d.example" }], "web");
     expect(Object.fromEntries(map)).toEqual({ s1: "s4", s2: "s2", s3: "s3" });
-    expect(b.sources.map((s: any) => `${s.id}:${s.title}`)).toEqual(["s1:Overview A", "s2:Overview B", "s4:Plan C", "s3:Plan D"]);
+    expect(b.sources.map((s: any) => `${s.id}:${s.title}`)).toEqual(["s1:Overview A", "s2:Overview B", "s3:Plan D", "s4:Plan C"]);
     const cited = generate.renameCites({ md: "Hashes [s1][s3], see [s2].", refs: [{ type: "source", sourceId: "s1" }] }, map);
     expect(cited).toEqual({ md: "Hashes [s4][s3], see [s2].", refs: [{ type: "source", sourceId: "s4" }] });
   });
@@ -83,7 +91,7 @@ describe("merging sources from calls that number them independently", () => {
   it("renumbers the research plan's chapter sources when the overview took its ids first", async () => {
     const generate = await import("../src/server/pipeline/generate");
     const b = { ...book(), chapters: [], glossary: [], progress: [], costUsd: 0, title: "t", subtitle: "", titleByReader: false } as any;
-    generate.applyPlan(b, { title: "T", subtitle: "", glossary: [], sources: [{ id: "s1", title: "Plan C", url: "https://c.example" }], chapters: [{ title: "One", goal: "g", points: [], scenes: [], sourceIds: ["s1"], files: [] }] } as any, 0);
+    generate.applyPlan(b, { title: "T", subtitle: "", glossary: [], sources: [{ id: "s1", title: "Plan C", url: "https://c.example" }], chapters: [{ title: "One", goal: "g", points: [], examples: [], scenes: [], sourceIds: ["s1"], files: [] }] } as any, 0);
     expect(b.chapters[0].plan).toContain("Main sources: s3");
   });
 });
